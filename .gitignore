@@ -23,10 +23,7 @@ desktop.ini
 *.original-*
 *.new.md
 
-# Local test output (rendered previews, reports)
-tests/_*
-tests/output/
-*.log
-
-# Local development notes (not published)
+# Local development only (tests live in a separate dev workspace, not in this repo)
+tests/
 docs/
+*.log

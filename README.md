@@ -99,27 +99,13 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 4. 顶点组列表里点该组右侧 **🔗**，权重会合并并改名成骨骼名
 5. 重复 3~4；每个网格会自动挂 Armature 修改器并父级到骨架
 
-## 开发 / Development
-
-```bash
-python tests/test_textures.py                 # 纯逻辑单元测试（假 bpy，无需 Blender）
-python tests/audit_all.py                     # 全库贴图审计
-blender -b --factory-startup -P tests/blender_smoke.py          # 导入/贴图/自动填充
-blender -b --factory-startup -P tests/blender_skeleton_test.py  # 骨架 + 点选绑定
-blender -b --factory-startup -P tests/blender_weight_compare.py # 各游戏权重对比
-blender -b --factory-startup -P tests/blender_assign_report.py  # 贴图落位报告
-```
-
-`tests/harness.py` 提供假 `bpy`，可直接 import 插件模块做纯逻辑测试；脚本里的 MOD 路径是开发机路径，换机器自行修改。
-
 ## 项目结构
 
 ```
 blender-3dmigoto-importer/
 ├── io_import_3dmigoto.py    # 插件本体（单文件，安装这个）
 ├── README.md
-├── LICENSE                  # MIT
-└── tests/                   # 测试脚本（不打包进插件）
+└── LICENSE                  # MIT
 ```
 
 ## 已知限制 / Known Issues
