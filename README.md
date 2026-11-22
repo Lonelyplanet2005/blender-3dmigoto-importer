@@ -118,7 +118,6 @@ blender -b --factory-startup -P tests/blender_assign_report.py  # 贴图落位�
 blender-3dmigoto-importer/
 ├── io_import_3dmigoto.py    # 插件本体（单文件，安装这个）
 ├── README.md
-├── PROJECT_CONTEXT.md       # 开发上下文摘要
 ├── LICENSE                  # MIT
 └── tests/                   # 测试脚本（不打包进插件）
 ```

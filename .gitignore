@@ -27,3 +27,6 @@ desktop.ini
 tests/_*
 tests/output/
 *.log
+
+# Local development notes (not published)
+docs/
