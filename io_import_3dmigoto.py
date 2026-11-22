@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v1.0.3
+3Dmigoto/XXMI Model Importer for Blender v3.25.1
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 16, 0),
+    "version": (3, 25, 1),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -78,8 +78,11 @@ def read_positions(filepath, stride=40, mirror_x=False, mirror_y=False, mirror_z
 
 
 
-def read_uvs(filepath, stride, hf_offset=None, uv_format="auto"):
-    """Read UVs. Auto-detect format (half-float vs uint16 UNORM) and offset."""
+def read_uvs(filepath, stride, hf_offset=None, uv_format="auto",
+             positions=None, indices=None):
+    """Read UVs. Auto-detect format (half-float / uint16 UNORM / float32) and
+    offset per buffer; the mesh (positions + indices) is used to verify which
+    candidate keeps a consistent texel density."""
     with open(filepath, 'rb') as f:
         data = f.read()
     n = len(data) // stride
@@ -138,112 +141,247 @@ def read_uvs(filepath, stride, hf_offset=None, uv_format="auto"):
                     out.append((0.0, 0.0))
             return out
 
-    # Auto-detect: test all formats: half-float, uint16 UNORM, float32
-    candidates = []
-    for offset in ([0, 4, 8] if stride <= 16 else [4, 0, 8]):
-        if offset + 4 <= stride:
-            candidates.append(('hf', offset))
-    for offset in range(0, min(stride, 16), 2):
-        if offset + 4 <= stride:
-            candidates.append(('u16', offset))
-    for offset in range(0, min(stride, 20), 4):
-        if offset + 8 <= stride:
-            candidates.append(('f32', offset))
-    # Non-contiguous UV: U at bytes 0-1, V at bytes 4-5 (Endfield VB2 format, stride 12)
-    if stride == 12:
-        candidates.append(('u16_split', 0))
-
-    # Phase 1: score by [0,1] validity (no coverage penalty - it misleads when UV range is narrow)
-    scored = []  # (score, fmt, off)
-    max_sample = min(2000, n)
-    for fmt, off in candidates:
-        score = 0
-        for i in range(max_sample):
+    # ------------------------------------------------------------
+    # Auto-detect
+    # ------------------------------------------------------------
+    # Mods mix encodings (Sparxie: Body = float32 @4, Hair/Head = half @4), so
+    # every texture-buffer is decided on its own. Candidates are first filtered
+    # by validity and UV spread, then ranked by how well the resulting UV
+    # triangles match the 3D triangle areas (texel density must stay constant);
+    # without mesh data we fall back to spatial coherence.
+    import math
+    zero_len = 0
+    for i in range(min(200, n)):
+        for j in range(stride // 4):
             try:
-                if fmt == 'hf':
-                    u, v = struct.unpack_from('<ee', data, i * stride + off)
-                elif fmt == 'u16':
-                    u16, v16 = struct.unpack_from('<HH', data, i * stride + off)
-                    u, v = u16 / 65535.0, v16 / 65535.0
-                elif fmt == 'u16_split':
-                    u = struct.unpack_from('<H', data, i * stride)[0] / 65535.0
-                    v = struct.unpack_from('<H', data, i * stride + 4)[0] / 65535.0
-                else:
-                    u, v = struct.unpack_from('<2f', data, i * stride + off)
-                if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
-                    score += 1
+                if struct.unpack_from('<f', data, i * stride + j * 4)[0] != 0.0:
+                    break
             except Exception:
-                pass
-        scored.append((score, fmt, off))
-        # Early exit: perfect score found, no need to test more
-        if score >= max_sample:
-            break
+                break
+        else:
+            zero_len += 1
+    if n >= 10 and zero_len >= min(200, n) * 0.95:
+        # Buffer is untouched padding (Endfield LOD/unused streams): no UVs.
+        print(f"  [Migoto] UV: stride={stride} buffer is all zeros, skipped")
+        return []
 
-    # Phase 2: for top candidates, break ties using spatial coherence
-    scored.sort(key=lambda x: -x[0])
-    best_fmt, best_off = scored[0][1], scored[0][2]
-    if len(scored) > 1 and n > 100:
-        threshold = scored[0][0] * 0.9
-        top = [(s, f, o) for s, f, o in scored if s >= threshold and s > 0]
-        if len(top) > 1:
-            best_coherence = float('inf')
-            check = min(200, n - 1)  # Reduced from 500 for speed
-            for _, fmt, off in top:
-                total_dist = 0.0
-                cnt = 0
-                u_sum = v_sum = u_sq = v_sq = 0.0
-                for i in range(check):
-                    try:
-                        if fmt == 'hf':
-                            u0, v0 = struct.unpack_from('<ee', data, i * stride + off)
-                            u1, v1 = struct.unpack_from('<ee', data, (i + 1) * stride + off)
-                        elif fmt == 'u16':
-                            u0 = struct.unpack_from('<H', data, i * stride + off)[0] / 65535.0
-                            v0 = struct.unpack_from('<H', data, i * stride + off + 2)[0] / 65535.0
-                            u1 = struct.unpack_from('<H', data, (i + 1) * stride + off)[0] / 65535.0
-                            v1 = struct.unpack_from('<H', data, (i + 1) * stride + off + 2)[0] / 65535.0
-                        elif fmt == 'u16_split':
-                            u0 = struct.unpack_from('<H', data, i * stride)[0] / 65535.0
-                            v0 = struct.unpack_from('<H', data, i * stride + 4)[0] / 65535.0
-                            u1 = struct.unpack_from('<H', data, (i + 1) * stride)[0] / 65535.0
-                            v1 = struct.unpack_from('<H', data, (i + 1) * stride + 4)[0] / 65535.0
-                        else:
-                            u0, v0 = struct.unpack_from('<2f', data, i * stride + off)
-                            u1, v1 = struct.unpack_from('<2f', data, (i + 1) * stride + off)
-                        if 0 <= u0 <= 1 and 0 <= v0 <= 1 and 0 <= u1 <= 1 and 0 <= v1 <= 1:
-                            total_dist += abs(u0 - u1) + abs(v0 - v1)
-                            u_sum += u0; v_sum += v0
-                            u_sq += u0 * u0; v_sq += v0 * v0
-                            cnt += 1
-                    except Exception:
-                        pass
-                if cnt > 50:
-                    # Skip constant data (metadata)
-                    u_var = u_sq / cnt - (u_sum / cnt) ** 2
-                    v_var = v_sq / cnt - (v_sum / cnt) ** 2
-                    if u_var < 1e-6 or v_var < 1e-6:
-                        continue
-                    coherence = total_dist / cnt
-                    if coherence < best_coherence:
-                        best_coherence = coherence
-                        best_fmt, best_off = fmt, off
+    candidates = []
+    for offset in range(0, stride - 3, 4):
+        candidates.append(('hf', offset))
+    for offset in range(0, min(stride, 16), 2):
+        candidates.append(('u16', offset))
+    for offset in range(0, stride - 7, 4):
+        candidates.append(('f32', offset))
+    # Non-contiguous UVs (U at one short, V two shorts later). Some Star Rail
+    # mods are built this way, so every stride gets a chance, not just 12.
+    for off in range(0, stride - 5, 2):
+        candidates.append(('u16_split', off))
 
-    best_score = scored[0][0]
-    print(f"  [Migoto] UV: stride={stride}, format={best_fmt}, offset={best_off} ({best_score}/{min(2000, n)} valid)")
+    def _read_pair(fmt, off, i):
+        if fmt == 'hf':
+            return struct.unpack_from('<ee', data, i * stride + off)
+        if fmt == 'u16':
+            u16, v16 = struct.unpack_from('<HH', data, i * stride + off)
+            return u16 / 65535.0, v16 / 65535.0
+        if fmt == 'u16_split':
+            u = struct.unpack_from('<H', data, i * stride + off)[0] / 65535.0
+            v = struct.unpack_from('<H', data, i * stride + off + 4)[0] / 65535.0
+            return u, v
+        return struct.unpack_from('<2f', data, i * stride + off)
+
+    sample = min(4000, n)
+    stats = []
+    for fmt, off in candidates:
+        if off + (8 if fmt == 'f32' else 4) > stride:
+            continue
+        valid = 0
+        u_min = v_min = 2.0
+        u_max = v_max = -1.0
+        u_sum = v_sum = 0.0
+        u2_sum = v2_sum = 0.0
+        dist = 0.0
+        cnt = 0
+        prev = None
+        for i in range(sample):
+            try:
+                u, v = _read_pair(fmt, off, i)
+            except Exception:
+                prev = None
+                continue
+            if not (math.isfinite(u) and math.isfinite(v)):
+                prev = None
+                continue
+            if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+                valid += 1
+                u_sum += u
+                v_sum += v
+                u2_sum += u * u
+                v2_sum += v * v
+                u_min = min(u_min, u); u_max = max(u_max, u)
+                v_min = min(v_min, v); v_max = max(v_max, v)
+                if prev is not None:
+                    dist += abs(u - prev[0]) + abs(v - prev[1])
+                    cnt += 1
+                prev = (u, v)
+            else:
+                prev = None
+        u_std = math.sqrt(max(u2_sum / valid - (u_sum / valid) ** 2, 0.0)) if valid else 0.0
+        v_std = math.sqrt(max(v2_sum / valid - (v_sum / valid) ** 2, 0.0)) if valid else 0.0
+        stats.append({'fmt': fmt, 'off': off, 'valid': valid,
+                      'span': min(u_max - u_min, v_max - v_min) if valid else 0.0,
+                      'span_u': (u_max - u_min) if valid else 0.0,
+                      'span_v': (v_max - v_min) if valid else 0.0,
+                      'std_u': u_std, 'std_v': v_std,
+                      'coh': dist / cnt if cnt else 9.0})
+
+    def _eligible(s):
+        # A real UV set spreads over both axes. A candidate whose U (or V)
+        # collapses into a narrow slot is reading two different fields, and
+        # one with almost no standard deviation is a constant slot.
+        if (s['valid'] < sample * 0.8 or s['span'] < 0.02 or
+                s.get('span_u', 0.0) < 0.05 or s.get('span_v', 0.0) < 0.05):
+            return False
+        # Split encodings read U at one slot and V another, so one of the two
+        # spreads can be tiny; they are still valid if it stays > 1%.
+        if s['fmt'] == 'u16_split':
+            return s.get('span_u', 0.0) >= 0.01 and s.get('span_v', 0.0) >= 0.01
+        return s.get('std_u', 0.0) >= 0.02 and s.get('std_v', 0.0) >= 0.02
+    def _fit_score(fmt, off, samples):
+        """How well a candidate explains the mesh: corr * min(1, 1/slope)."""
+        xs = [s[0] for s in samples]
+        ys = [s[1] for s in samples]
+        m = len(xs)
+        mx = sum(xs) / m
+        my = sum(ys) / m
+        sxx = sum((x - mx) ** 2 for x in xs)
+        syy = sum((y - my) ** 2 for y in ys)
+        sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+        if sxx <= 0 or syy <= 0:
+            return None
+        corr = sxy / math.sqrt(sxx * syy)
+        slope = sxy / sxx
+        if slope <= 0:
+            return 0.0
+        return round(corr * min(1.0, 1.0 / slope), 4)
+
+    def _samples_for(fmt, off, indices_seq, max_tris=1500):
+        samples = []
+        limited = list(indices_seq[:max_tris * 3])
+        seq_n = len(limited)
+        pos_len = len(positions)
+        for k in range(seq_n // 3):
+            a, b, c = limited[3 * k], limited[3 * k + 1], limited[3 * k + 2]
+            if max(a, b, c) >= n or max(a, b, c) >= pos_len:
+                continue
+            try:
+                u1, v1 = _read_pair(fmt, off, a)
+                u2, v2 = _read_pair(fmt, off, b)
+                u3, v3 = _read_pair(fmt, off, c)
+            except Exception:
+                continue
+            ax, ay, az = positions[a]
+            bx, by, bz = positions[b]
+            cx, cy, cz = positions[c]
+            ux, uy, uz = bx - ax, by - ay, bz - az
+            vx, vy, vz = cx - ax, cy - ay, cz - az
+            area3 = 0.5 * math.sqrt((uy * vz - uz * vy) ** 2 +
+                                    (uz * vx - ux * vz) ** 2 +
+                                    (ux * vy - uy * vx) ** 2)
+            area2 = 0.5 * abs((u2 - u1) * (v3 - v1) - (u3 - u1) * (v2 - v1))
+            if area3 > 1e-12 and area2 > 1e-12 and math.isfinite(area2):
+                samples.append((math.log(area3), math.log(area2)))
+        return samples if len(samples) >= 50 else None
+
+    def _area_correlation(fmt, off, max_tris=4000):
+        if not positions or not indices:
+            return None
+        samples = _samples_for(fmt, off, indices, max_tris)
+        return _fit_score(fmt, off, samples) if samples else None
+
+    eligible = [s for s in stats if _eligible(s)]
+    best = None
+    if eligible and positions and indices:
+        # Two rulers: the caller's index buffer, plus the buffer's own vertex
+        # order (works even when the IB belongs to another mesh, which is
+        # common in mods with per-toggle draw ranges). The highest score wins.
+        sequential = list(range(0, min(n, 6000)))
+        for s in eligible:
+            candidates_fit = []
+            ib_samples = _samples_for(s['fmt'], s['off'], indices)
+            if ib_samples:
+                candidates_fit.append(_fit_score(s['fmt'], s['off'], ib_samples))
+            seq_samples = _samples_for(s['fmt'], s['off'], sequential)
+            if seq_samples:
+                seq_fit = _fit_score(s['fmt'], s['off'], seq_samples)
+                # Only trust the vertex-order ruler when it has enough real
+                # triangles (a handful of samples explains nothing).
+                if seq_fit is not None and len(seq_samples) >= 500:
+                    candidates_fit.append(seq_fit)
+            candidates_fit = [c for c in candidates_fit if c is not None]
+            if candidates_fit:
+                s['corr'] = max(candidates_fit)
+        scored = [s for s in eligible if s.get('corr') is not None]
+        if scored:
+            best_corr = max(s['corr'] for s in scored)
+            if best_corr >= 0.25:
+                # Several formats can explain a buffer (UV0 vs UV1 at another
+                # offset); prefer UV0 (lowest offset) and float encodings.
+                close = [s for s in scored if s['corr'] >= best_corr - 0.06]
+                close.sort(key=lambda s: (s['off'],
+                                          0 if s['fmt'] in ('hf', 'f32') else 1))
+                best = close[0]
+        if best is None:
+            # Weak but consistent slope: still usable when nothing better.
+            spread_scored = sorted(
+                [s for s in scored if s.get('corr', 0) > 0.1],
+                key=lambda s: (s['off'],
+                               0 if s['fmt'] in ('hf', 'f32') else 1))
+            if spread_scored:
+                best = spread_scored[0]
+        if best is None:
+            # Worst case: pick the most spread-out candidate instead of a
+            # slot that is really a constant attribute.
+            spread = sorted(eligible,
+                            key=lambda s: -(s.get('std_u', 0) * s.get('std_v', 0)))
+            if spread:
+                best = spread[0]
+    if best is not None and best.get('std_u', 1.0) < 0.02:
+        best = None  # "UV" collapsed into a vertical line: wrong field
+    if best is None:
+        pool = eligible or stats
+        if not pool:
+            pool = [{'fmt': 'hf', 'off': 0, 'valid': 0, 'span': 0.0, 'coh': 9.0,
+                     'std_u': 1.0}]
+        pool = sorted(pool, key=lambda s: s['coh'])
+        best = pool[0]
+        # Prefer contiguous encodings (the common case) over the split one
+        tied = [s for s in pool if s['coh'] <= best['coh'] * 1.05]
+        normal = [s for s in tied if s['fmt'] != 'u16_split']
+        if normal:
+            best = normal[0]
+    best_fmt, best_off = best['fmt'], best['off']
+    if best.get('corr') is not None:
+        print(f"  [Migoto] UV: stride={stride}, format={best_fmt}, offset={best_off} "
+              f"(area-corr={best['corr']:.2f}, {best['valid']}/{sample} valid)")
+    else:
+        print(f"  [Migoto] UV: stride={stride}, format={best_fmt}, offset={best_off} "
+              f"({best['valid']}/{sample} valid)")
 
     out = []
+    zero_or_nan = 0
     for i in range(n):
-        if best_fmt == 'hf':
-            u, v = struct.unpack_from('<ee', data, i * stride + best_off)
-        elif best_fmt == 'u16':
-            u16, v16 = struct.unpack_from('<HH', data, i * stride + best_off)
-            u, v = u16 / 65535.0, v16 / 65535.0
-        elif best_fmt == 'u16_split':
-            u = struct.unpack_from('<H', data, i * stride)[0] / 65535.0
-            v = struct.unpack_from('<H', data, i * stride + 4)[0] / 65535.0
-        else:  # f32
-            u, v = struct.unpack_from('<2f', data, i * stride + best_off)
+        try:
+            u, v = _read_pair(best_fmt, best_off, i)
+        except Exception:
+            u, v = 0.0, 0.0
+        if not (math.isfinite(u) and math.isfinite(v)):
+            u, v = 0.0, 0.0
+        if abs(u) < 1e-6 and abs(v) < 1e-6:
+            zero_or_nan += 1
         out.append((u, 1.0 - v))
+    if n and zero_or_nan / n > 0.9:
+        print(f"  [Migoto] UV: chosen slot is empty ({zero_or_nan}/{n} zeros), no UVs")
+        return []
     return out
 
 
@@ -263,6 +401,155 @@ def read_indices(filepath, format=''):
         if len(indices32) > 0 and max(indices32) > 10000000:
             return list(struct.unpack(f'<{len(data)//2}H', data))
         return indices32
+
+
+def _find_ef_blend_resource(ib_name, resolved):
+    """Endfield: the component's dedicated "*-Blend.buf" resource."""
+    def norm(text):
+        t = (text or '').lower().replace('resource', '').replace('_', '')
+        for suffix in ('aib', 'bib', 'ib', 'cs', 'position', 'texcoord', 'blend'):
+            if t.endswith(suffix) and len(t) > len(suffix):
+                t = t[:-len(suffix)]
+                break
+        return t
+
+    want = norm(ib_name)
+    if not want:
+        return None
+    best = None
+    for rname in resolved:
+        low = rname.lower()
+        if 'blend' not in low or 'remap' in low:
+            continue
+        if norm(rname) == want:
+            return rname
+        if best is None:
+            best = rname
+    return best
+
+
+class _WeightNormalizer:
+    """Turns raw blend bytes into (bone, weight) lists for one component.
+
+    Endfield stores 2-4 uint16 weights that sum to 65535 followed by uint16
+    bone indices (local ids inside the component's merged-skeleton range),
+    or a single uint16 bone index when the vertex is rigidly bound.
+    """
+
+    def __init__(self, vertex_groups=4):
+        self.count = max(2, min(4, vertex_groups))
+
+    def parse(self, bone_vals, weight_vals=None):
+        bones = []
+        for b in bone_vals[:self.count]:
+            if 0 < b < 4096:
+                bones.append(b)
+        if not bones:
+            return []
+        if weight_vals is None:
+            # rigid binding: the first index is the bone
+            return [(bones[0], 1.0)]
+        weights = []
+        for k in range(len(bones)):
+            raw = weight_vals[k] if k < len(weight_vals) else 0
+            weights.append(raw)
+        total = sum(weights)
+        if total <= 0:
+            return [(bones[0], 1.0)]
+        out = []
+        for bone, raw in zip(bones, weights):
+            if raw > 0:
+                out.append((bone, raw / total))
+        if not out:
+            out = [(bones[0], 1.0)]
+        return out
+
+
+def read_ef_blend_weights(filepath, stride, byte_offset=0, vertex_groups=4):
+    """Endfield blend buffer.
+
+    Layouts handled:
+      * 16-byte record: weights u16 x3 + pad, bone u16 x4 at +8
+      * 16-byte record: weights u16 x1, bone u16 x2 at +4
+      * 8-byte record:  weights u16 x1..2 and bone u16 x1..2 (small parts)
+    Bones are local ids; callers add the component's vertex-group offset.
+    Returns [(bone, weight), ...] per vertex, weights normalised to 1.
+    """
+    if not filepath or not os.path.exists(filepath):
+        return []
+    with open(filepath, 'rb') as f:
+        data = f.read()
+    n = len(data) // stride
+    if n == 0:
+        return []
+    norm = _WeightNormalizer(vertex_groups)
+
+    def u16(pos):
+        return struct.unpack_from('<H', data, pos)[0]
+
+    def _bone_at(base, offset, k):
+        pos = base + offset + k * 2
+        return u16(pos) if pos + 2 <= len(data) else 0
+
+    def _weights_at(base, offset, k):
+        pos = base + offset + k * 2
+        return u16(pos) if pos + 2 <= len(data) else 0
+
+    result = []
+    if stride >= 16:
+        # 4-influence form: weights at +0 (sum 65535), bones at +8
+        result = []
+        for i in range(n):
+            base = i * stride + byte_offset
+            if base + 16 > len(data):
+                result.append([])
+                continue
+            bvals = [_bone_at(base, 8, k) for k in range(4)]
+            if not any(bvals):
+                result.append([])
+                continue
+            wvals = [_weights_at(base, 0, k) for k in range(4)]
+            result.append(norm.parse(bvals, wvals))
+        nonempty = sum(1 for v in result if v)
+        if nonempty >= n * 0.05:
+            print(f"  [Migoto] Blend EF: stride={stride}, 4 influences "
+                  f"(weights@0, bones@8), {nonempty}/{n} weighted")
+            return result
+
+        # rigid/2-influence form: weight at +4 (0..1024), bones at +4/+6
+        result = []
+        for i in range(n):
+            base = i * stride + byte_offset
+            bvals = [_bone_at(base, 4, 0), _bone_at(base, 4, 1)]
+            weight = _weights_at(base, 4, 0) / 1024.0 if base + 6 <= len(data) else 1.0
+            bvals = [b for b in bvals if b]
+            if len(bvals) >= 2 and weight < 0.999:
+                result.append(norm.parse(bvals[:2], [weight * 1024, (1 - weight) * 1024]))
+            elif bvals:
+                result.append([(bvals[0], 1.0)])
+            else:
+                result.append([])
+        nonempty = sum(1 for v in result if v)
+        print(f"  [Migoto] Blend EF: stride={stride}, rigid/2 influences, "
+              f"{nonempty}/{n} weighted")
+        return result
+
+    # 8-byte record (tiny components): single uint16 bone index at +0, or
+    # weights at +0 and bones at +4
+    for i in range(n):
+        base = i * stride + byte_offset
+        if base + 8 > len(data):
+            result.append([])
+            continue
+        w = [_weights_at(base, 0, k) for k in range(4)]
+        b = [_weights_at(base, 4, k) for k in range(2)]
+        if any(b) and sum(w[:2]) == 65535:
+            result.append(norm.parse(b, w))
+        else:
+            result.append(norm.parse([w[0]]))
+    nonempty = sum(1 for v in result if v)
+    print(f"  [Migoto] Blend EF: stride={stride}, compact, {nonempty}/{n} weighted")
+    return result
 
 
 def read_blend_weights(filepath, stride=32, byte_offset=0):
@@ -707,7 +994,7 @@ def build_component_texture_map(ini_path, ini_dir, resolved):
 
     # Merge: for sections with Component in name, use comp_textures
     for section in list(section_textures.keys()):
-        match = _re.search(r'Component(\\d+)', section)
+        match = _re.search(r'Component(\d+)', section)
         if match:
             comp_num = int(match.group(1))
             if comp_num in comp_textures and comp_textures[comp_num]:
@@ -821,20 +1108,18 @@ def parse_ini_full(ini_path):
             except Exception: pass
 
         # Capture texture references (multiple formats)
-        if key.startswith('ps-t') and val.lower().startswith('resource'):
+        tex_val = val[4:].strip() if val.lower().startswith('ref ') else val
+        if key.startswith('ps-t') and tex_val.lower().startswith('resource'):
             slot = key.split('=')[0].strip()
-            sections[current_section]['textures'][slot] = val
-        elif key == 'this' and val.lower().startswith('resource'):
-            sections[current_section]['textures']['this'] = val
+            sections[current_section]['textures'][slot] = tex_val
+        elif key == 'this' and tex_val.lower().startswith('resource'):
+            sections[current_section]['textures']['this'] = tex_val
         elif 'diffuse' in key.lower() and val.lower().startswith('ref '):
-            ref_name = val[4:].strip()
-            sections[current_section]['textures']['diffuse'] = ref_name
+            sections[current_section]['textures']['diffuse'] = tex_val
         elif 'normalmap' in key.lower() and val.lower().startswith('ref '):
-            ref_name = val[4:].strip()
-            sections[current_section]['textures']['normal'] = ref_name
+            sections[current_section]['textures']['normal'] = tex_val
         elif 'lightmap' in key.lower() and val.lower().startswith('ref '):
-            ref_name = val[4:].strip()
-            sections[current_section]['textures']['lightmap'] = ref_name
+            sections[current_section]['textures']['lightmap'] = tex_val
 
         # Draw calls: match drawindexed or draw, even with leading whitespace
         stripped = s.lstrip()
@@ -1012,6 +1297,7 @@ def parse_ini_full(ini_path):
             dc['vb1_resource'] = eff_vb1
             dc['vb2_resource'] = eff_vb2
             dc['vbs'] = eff_vbs.copy()
+            dc['hash'] = (dc.get('hash') or sec_data.get('hash') or '').lower()
             dc['textures'] = eff_tex.copy()
             if 'condition' not in dc:
                 dc['condition'] = None
@@ -1088,7 +1374,8 @@ def parse_ini_full(ini_path):
                 'ib_resource': sd['ib'],
                 'vb0_resource': vb0, 'vb1_resource': vb1, 'vb2_resource': vb2,
                 'vbs': group_vbs.copy(),
-                'textures': sd['textures'].copy(),
+                'hash': hash_val,
+                'textures': {**hash_tex, **sd['textures']},
                 'condition': None,
             }
             draw_calls.append(dc)
@@ -1176,7 +1463,143 @@ def resolve_resources(ini_dir, resources):
     return resolved
 
 
-def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_z=False, rot_x=0, rot_y=0, rot_z=0, uv_format="auto", game_format="auto", scale=1.0):
+def _uvs_degenerate(uvs):
+    """True when a UV set carries no usable variation (all zero / one line)."""
+    if not uvs:
+        return True
+    us = [u for u, _v in uvs]
+    vs = [v for _u, v in uvs]
+    return (max(us) - min(us)) < 1e-4 or (max(vs) - min(vs)) < 1e-4
+
+
+def _find_alt_texcoord_stream(used_res, resolved, base=''):
+    """Another Texcoord resource of the same component (e.g. _Texcoord_LOD1)."""
+    used = (used_res or '').lower()
+    candidates = []
+    for rname in resolved:
+        low = rname.lower()
+        if 'texcoord' not in low or low == used:
+            continue
+        candidates.append(rname)
+    if not candidates:
+        return None
+
+    def _prefix(name):
+        n = name.replace('Resource', '').lower()
+        for suffix in ('texcoord_lod1', 'texcoord', 'lod1', 'cs'):
+            n = n.replace(suffix, '')
+        return n
+
+    want = _prefix(used_res or '')
+    scored = []
+    for name in candidates:
+        pre = _prefix(name)
+        score = 0
+        if want and (pre.startswith(want) or want.startswith(pre)):
+            score += 2
+        scored.append((score, name))
+    scored.sort(key=lambda t: -t[0])
+    return scored[0][1] if scored else candidates[0]
+
+
+def read_ef_component_offsets(ini_path):
+    """Endfield: merged-skeleton vertex-group offset per component.
+
+    EF stores per-component local bone ids; the addon has to add the
+    component's offset ("Pool_MergedSkeleton_Component_VertexGroupOffsets")
+    to get the global bone id used by the merged skeleton.
+    """
+    import re as _re
+    offsets = {}
+    remaps = {}
+    component = 0
+    try:
+        with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
+            for raw in f:
+                line = raw.strip()
+                if not line.startswith('$'):
+                    continue
+                m = _re.match(r'\$(\w+)(?:\[([^\]]+)\])?\s*=\s*(.+)', line)
+                if not m:
+                    continue
+                var, idx_expr, value = m.group(1), m.group(2) or '', m.group(3).strip()
+                if var == 'component_id':
+                    try:
+                        component = int(value)
+                    except ValueError:
+                        pass
+                elif var == 'Pool_MergedSkeleton_Component_VertexGroupOffsets':
+                    try:
+                        offsets[component] = int(value)
+                    except ValueError:
+                        pass
+                elif var == 'Pool_MergedSkeleton_Component_LodRemaps':
+                    m2 = _re.match(r'\$\w+\*\$\w+\+(\d+)', idx_expr)
+                    level = int(m2.group(1)) if m2 else 0
+                    if level == 0 and value.lower() != 'null':
+                        remaps[component] = value.split('ref')[-1].strip()
+    except OSError:
+        pass
+    return offsets, remaps
+
+
+def read_ef_remap(filepath):
+    """uint16 remap table (LOD1 blend remap) or None."""
+    try:
+        with open(filepath, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    if not data or len(data) % 2:
+        return None
+    return list(struct.unpack('<%dH' % (len(data) // 2), data))
+
+
+def ef_component_bone_offset(ib_name, ini_path, resolved, offsets, remaps):
+    """Bone-id offset for one Endfield IB.
+
+    The INI's *global* "$component_id" counter walks through every draw
+    CommandList in file order, but the per-component tables set their own
+    "$component_id" starting at 0. Reading both together is therefore
+    unreliable; Endfield bone ids are only consistent within one component
+    (verified: every component's indices already stay inside its own
+    VertexGroupOffsets..+Counts range), so we keep them as-is and just apply
+    the component's LOD1 remap when one is defined.
+    """
+    return 0, None
+
+
+def _ef_component_bone_offset_unused(ib_name, ini_path, resolved, offsets, remaps):
+    """(kept for reference) offset lookup by INI component block."""
+    import re as _re
+    component = None
+    try:
+        with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
+            current_comp = None
+            for raw in f:
+                s = raw.strip()
+                if s.startswith(';') or not s:
+                    continue
+                m = _re.match(r'\$component_id\s*=\s*(\d+)', s)
+                if m:
+                    current_comp = int(m.group(1))
+                    continue
+                m2 = _re.match(r'^(?:fb|ib)\s*=\s*(?:ref\s*)?(\S+)', s)
+                if m2 and m2.group(1).lower() == (ib_name or '').lower() and current_comp is not None:
+                    component = current_comp
+                    break
+    except OSError:
+        return 0, None
+    if component is None or component not in offsets:
+        return 0, None
+    remap_name = remaps.get(component)
+    table = None
+    if remap_name and remap_name in resolved:
+        table = read_ef_remap(resolved[remap_name]['path'])
+    return offsets[component], table
+
+
+def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_z=False, rot_x=0, rot_y=0, rot_z=0, uv_format="auto", game_format="auto", scale=1.0, ini_path=''):
     """Load vertex/UV/index data per IB."""
     # Find unique IBs and their associated VB resources
     ib_set = set()
@@ -1195,6 +1618,11 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
 
     mesh_data = {}
 
+    # Endfield: per-component bone id offsets + LOD remap tables
+    ef_offsets, ef_remaps = ({}, {})
+    if game_format == 'ef' and ini_path:
+        ef_offsets, ef_remaps = read_ef_component_offsets(ini_path)
+
     for ib_name in ib_set:
         if not _resolve_lookup(resolved, ib_name):
             continue
@@ -1204,7 +1632,16 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
         # Try explicit VB resources from draw calls first (WWMI format)
         vb_info = ib_vb_map.get(ib_name, {})
         pos_res = vb_info.get('vb0')
-        uv_res = vb_info.get('vb2') or vb_info.get('vb1')  # WWMI uses vb2 for texcoord
+        # Any slot named "*texcoord*" wins (Endfield puts UVs in vb1, WWMI in
+        # vb2), then the usual vb2/vb1 fallback.
+        uv_res = None
+        for slot in sorted(vb_info.get('vbs', {}).keys()) + ['vb1', 'vb2', 'vb0']:
+            cand = vb_info.get('vbs', {}).get(slot) or vb_info.get(slot)
+            if cand and 'texcoord' in cand.lower():
+                uv_res = cand
+                break
+        if not uv_res:
+            uv_res = vb_info.get('vb2') or vb_info.get('vb1')  # WWMI uses vb2 for texcoord
 
         # Verify UV resource is actually a texcoord buffer, not a blend buffer
         # (In XXMI format, both Blend and Texcoord can be on vb1 with different hashes)
@@ -1234,6 +1671,9 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
 
         # Fall back to hash/prefix matching (3Dmigoto format)
         if not pos_res or pos_res not in resolved:
+            # Haruspex/3dmigoto mods name resources "<Mesh>Position" and IBs
+            # "<Mesh>A.ib" / "<Mesh>B.ib"; strip the component suffix (A/B) and
+            # the IB marker so "PearlBIB" resolves to "PearlPosition".
             ib_clean = ib_name.replace('Resource', '').replace('_', '')
             import re as _re
             hash_match = _re.search(r'[0-9a-f]{8}', ib_clean.lower())
@@ -1241,37 +1681,68 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                 ib_hash = hash_match.group()
             else:
                 ib_hash = ib_clean
-                for suffix in ['AIB', 'BIB', 'IB', 'Component1', 'Component2', 'Component3', 'CS']:
+                for suffix in ['Component1', 'Component2', 'Component3', 'CS']:
                     ib_hash = ib_hash.replace(suffix, '')
+                for suffix in ('BIB', 'AIB', 'IB'):
+                    if ib_hash.upper().endswith(suffix) and len(ib_hash) > len(suffix):
+                        ib_hash = ib_hash[:-len(suffix)]
+                        break
                 ib_hash = ib_hash.lower()
 
-            pos_res = None
-            uv_res = None
-            mesh_parts = ['head', 'body', 'dress', 'hair', 'face', 'arm', 'leg', 'foot', 'hand', 'tail', 'hat', 'skirt', 'heel']
-
-            # Try matching with progressively shorter prefixes
-            search_key = ib_hash
-            for _ in range(3):
+            def _find_sibling_streams(prefix):
+                """Position/Texcoord resources sharing the IB prefix."""
+                pos_found = uv_found = None
+                lower_prefix = prefix.lower()
                 for rname in resolved:
                     rlower = rname.lower().replace('_', '')
-                    if 'position' in rlower or 'texcoord' in rlower:
-                        # Extract the component prefix from resource name
-                        r_clean = rname.replace('Resource', '').replace('Position', '').replace('Texcoord', '').replace('CS', '').replace('_', '').lower()
-                        # Check if IB prefix matches resource prefix
-                        if search_key and r_clean.startswith(search_key):
-                            if 'position' in rlower:
-                                pos_res = rname
-                            else:
-                                uv_res = rname
-                if pos_res and uv_res:
-                    break
-                # Strip mesh part and retry
-                for part in sorted(mesh_parts, key=len, reverse=True):
-                    if search_key.endswith(part) and len(search_key) > len(part):
-                        search_key = search_key[:-len(part)]
+                    if 'position' not in rlower and 'texcoord' not in rlower:
+                        continue
+                    r_clean = rname.replace('Resource', '').replace('Position', '') \
+                        .replace('Texcoord', '').replace('CS', '').replace('_', '').lower()
+                    if r_clean.startswith(lower_prefix):
+                        if 'position' in rlower and pos_found is None:
+                            pos_found = rname
+                        elif 'texcoord' in rlower and uv_found is None:
+                            uv_found = rname
+                return pos_found, uv_found
+
+            def _guess_pos_stride(rname):
+                r = _resolve_lookup(resolved, rname)
+                return r.get('stride', 0) if r else 0
+
+            found_pos, found_uv = _find_sibling_streams(ib_hash)
+            if found_pos and _guess_pos_stride(found_pos) in (12, 16, 24, 28, 32, 40, 48, 52, 64):
+                pos_res = found_pos
+                uv_res = found_uv
+
+            if not (pos_res and uv_res):
+                pos_res = None
+                uv_res = None
+                mesh_parts = ['head', 'body', 'dress', 'hair', 'face', 'arm', 'leg', 'foot', 'hand', 'tail', 'hat', 'skirt', 'heel']
+
+                # Try matching with progressively shorter prefixes
+                search_key = ib_hash
+                for _ in range(3):
+                    for rname in resolved:
+                        rlower = rname.lower().replace('_', '')
+                        if 'position' in rlower or 'texcoord' in rlower:
+                            # Extract the component prefix from resource name
+                            r_clean = rname.replace('Resource', '').replace('Position', '').replace('Texcoord', '').replace('CS', '').replace('_', '').lower()
+                            # Check if IB prefix matches resource prefix
+                            if search_key and r_clean.startswith(search_key):
+                                if 'position' in rlower:
+                                    pos_res = rname
+                                else:
+                                    uv_res = rname
+                    if pos_res and uv_res:
                         break
-                else:
-                    break
+                    # Strip mesh part and retry
+                    for part in sorted(mesh_parts, key=len, reverse=True):
+                        if search_key.endswith(part) and len(search_key) > len(part):
+                            search_key = search_key[:-len(part)]
+                            break
+                    else:
+                        break
 
         positions = []
         if pos_res and _resolve_lookup(resolved, pos_res):
@@ -1283,18 +1754,35 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
             r = _resolve_lookup(resolved, uv_res)
             # Game-specific UV format override
             effective_uv_fmt = uv_format
-            if game_format == 'ef':
-                # Endfield: UV is in VB1 bytes 0-7 as float32 x2
-                vb1_r = _resolve_lookup(resolved, vb_info.get('vb1'))
-                if vb1_r and vb1_r['stride'] == 12:
-                    effective_uv_fmt = 'f32_0'
-                    uv_res = vb_info.get('vb1')
-                    r = vb1_r
             if game_format == 'ww':
                 # Wuthering Waves: UV is in TexCoord buffer, stride 16, half-float @0
                 if r and r['stride'] == 16:
                     effective_uv_fmt = 'hf0'
-            uvs = read_uvs(r['path'], r['stride'], uv_format=effective_uv_fmt)
+            # Endfield has no fixed layout: components use stride 8/12/20 with
+            # float32 UVs or non-contiguous uint16 pairs, so let the detector
+            # decide (it is now mesh-aware and robust for stride<=12).
+            if game_format == 'ef':
+                # EFIME tools store the raw float32 pair; still fall back if
+                # that layout is checked out (some tool versions differ).
+                uvs = read_uvs(r['path'], r['stride'], uv_format='f32_0',
+                               positions=positions, indices=indices)
+                if not uvs or _uvs_degenerate(uvs):
+                    uvs = read_uvs(r['path'], r['stride'], uv_format='auto',
+                                   positions=positions, indices=indices)
+            else:
+                uvs = read_uvs(r['path'], r['stride'], uv_format=effective_uv_fmt,
+                               positions=positions, indices=indices)
+            if not uvs or _uvs_degenerate(uvs):
+                alt = _find_alt_texcoord_stream(uv_res, resolved)
+                if alt:
+                    alt_r = _resolve_lookup(resolved, alt)
+                    print(f"  [Migoto] UV: '{uv_res}' gave bad UVs, retrying with {alt}")
+                    alt_uvs = read_uvs(alt_r['path'], alt_r['stride'],
+                                       uv_format='auto', positions=positions,
+                                       indices=indices)
+                    if alt_uvs and not _uvs_degenerate(alt_uvs):
+                        uvs = alt_uvs
+                        uv_res = alt
 
         # Read blend weights
         # Strategy: look for blend buffer by name first (most reliable), then by slot
@@ -1303,10 +1791,18 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
         blend_stride_override = 0  # override stride for blend portion only
 
         # Special case: Endfield blend data
+        # EF components have a dedicated "*-Blend.buf" (uint16 weights +
+        # uint16 bone indices). Prefer it over poking at the vertex streams.
+        ef_blend_named = None
+        if game_format == 'ef':
+            ef_blend_named = _find_ef_blend_resource(ib_name, resolved)
+            if ef_blend_named:
+                print(f"  [Migoto] Blend: EF member buffer = {ef_blend_named}")
+
         # EF uses VB0/VB1/VB2 with varying strides per component.
         # No explicit blend buffer in INI - must find it by analyzing binary data.
         # Strategy: check each VB's "extra" bytes (NOT at offset 0 which is position/UV)
-        if game_format == 'ef' and not blend_res:
+        if game_format == 'ef' and not blend_res and not ef_blend_named:
             best_blend = None
             best_score = 0
             for vb_key in ['vb0', 'vb1', 'vb2']:
@@ -1456,7 +1952,19 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                 break
 
         blend_weights = []
-        if blend_res and _resolve_lookup(resolved, blend_res):
+        if ef_blend_named and _resolve_lookup(resolved, ef_blend_named):
+            r = _resolve_lookup(resolved, ef_blend_named)
+            blend_weights = read_ef_blend_weights(r['path'], r['stride'] or 16)
+            if not blend_weights and game_format == 'ef':
+                print("  [Migoto] Blend: EF uint16 layout not detected, "
+                      "trying generic reader")
+                fallback_stride = r['stride'] or 16
+                blend_weights = read_blend_weights(r['path'], fallback_stride)
+            if blend_weights:
+                non_empty = sum(1 for v in blend_weights if v)
+                print(f"  [Migoto] Blend: {ef_blend_named} "
+                      f"({len(blend_weights)} verts, {non_empty} weighted)")
+        elif blend_res and _resolve_lookup(resolved, blend_res):
             r = _resolve_lookup(resolved, blend_res)
             actual_stride = blend_stride_override if blend_stride_override > 0 else r['stride']
             print(f"  [Migoto] Blend: reading {blend_res} (stride={actual_stride}, offset={blend_offset}, path={r['path']})")
@@ -1467,6 +1975,27 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                 print(f"  [Migoto] Blend: {blend_res} returned empty weights!")
         else:
             print(f"  [Migoto] Blend: NOT FOUND for {ib_name} (game_format={game_format})")
+
+        # Endfield: local bone ids -> global merged-skeleton ids
+        if game_format == 'ef' and blend_weights:
+            offset, remap = ef_component_bone_offset(ib_name, ini_path, resolved,
+                                                     ef_offsets, ef_remaps)
+            fixed = []
+            for vert in blend_weights:
+                if not vert:
+                    fixed.append(vert)
+                    continue
+                conv = []
+                for bone, weight in vert:
+                    gid = bone
+                    if remap and 0 <= bone < len(remap):
+                        gid = remap[bone]
+                    gid += offset
+                    conv.append((gid, weight))
+                fixed.append(conv)
+            blend_weights = fixed
+            print(f"  [Migoto] Blend EF: bone ids offset +{offset}"
+                  f"{', LOD1 remap applied' if remap else ''}")
 
         mesh_data[ib_name] = {
             'positions': positions,
@@ -1491,9 +2020,47 @@ TEX_TYPE_KEYWORDS = {
 }
 
 
+_TEX_SUFFIX_TYPES = {
+    'd': 'diffuse', 'diff': 'diffuse', 'diffuse': 'diffuse', 'albedo': 'diffuse',
+    'color': 'diffuse', 'col': 'diffuse', 'basecolor': 'diffuse', 'bc': 'diffuse',
+    'n': 'normal', 'nm': 'normal', 'norm': 'normal', 'normal': 'normal',
+    'normalmap': 'normal',
+    'l': 'lightmap', 'lm': 'lightmap', 'light': 'lightmap', 'lightmap': 'lightmap',
+    'm': 'fx', 'materialmap': 'fx',
+    'a': 'alpha', 'alpha': 'alpha', 'mask': 'alpha',
+}
+
+# 3Dmigoto convention: a single trailing capital letter is the map type
+_CAMEL_CODE_TYPES = {'d': 'diffuse', 'n': 'normal', 'l': 'lightmap',
+                     'm': 'fx', 'z': 'shadow'}
+
+
 def classify_texture(filepath_or_name):
-    """Classify texture type from filename or resource name."""
-    name_lower = os.path.basename(filepath_or_name).lower()
+    """Classify texture type from filename or resource name.
+
+    Suffix tokens win over substring keywords: "normal_D.dds" is a Diffuse of
+    the normal form, not a NormalMap, and "ResourceCustomSharedL" is a LightMap.
+    """
+    name = os.path.basename(filepath_or_name or '')
+    if not name:
+        return 'unknown'
+    stem = os.path.splitext(name)[0]
+
+    # Separator-delimited suffix ("Body normal.dds", "shared_L.dds")
+    sep_tokens = [t.lower() for t in re.split(r'[^A-Za-z0-9]+', stem) if t]
+    if len(sep_tokens) > 1:
+        suffix_type = _TEX_SUFFIX_TYPES.get(sep_tokens[-1])
+        if suffix_type:
+            return suffix_type
+
+    # CamelCase single-letter code ("ResourceCustomNormalD")
+    camel_tokens = [t for t in re.split(r'[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])', stem) if t]
+    if len(camel_tokens) > 1 and len(camel_tokens[-1]) == 1:
+        code_type = _CAMEL_CODE_TYPES.get(camel_tokens[-1].lower())
+        if code_type:
+            return code_type
+
+    name_lower = name.lower()
     for tex_type, keywords in TEX_TYPE_KEYWORDS.items():
         for kw in keywords:
             if kw in name_lower:
@@ -1501,9 +2068,1019 @@ def classify_texture(filepath_or_name):
     return 'unknown'
 
 
+# ============================================================
+# Texture function classification (diffuse / normal / lightmap / ...)
+# ============================================================
+# Evidence sources, strongest first:
+#   1. resource name declared by the INI   (ResourceBodyD, ResourceMakeup.Lips)
+#   2. file name                            (CitlaliBodyLightMap.dds, shared_L.dds)
+#   3. parent folder                        (textures/lightmap/Base.dds)
+#   4. DDS header format + pixel statistics (for hash-named files)
+# Each source votes with a weight, the winning type is returned together with
+# the source that decided it, so the UI can show "LIGHT" plus a confidence.
+
+_TEX_TYPE_LABELS = {
+    'diffuse': '基础 DIFFUSE',
+    'normal': '法线 NORMAL',
+    'lightmap': '光照 LIGHT',
+    'materialmap': '材质/通道 MASK',
+    'fx': '特效 FX',
+    'alpha': '透明 ALPHA',
+    'outline': '描边 OUTLINE',
+    'shadow': '阴影 AO',
+    'unknown': '未分类',
+}
+
+_TEX_TYPE_SHORT = {
+    'diffuse': 'DIFF',
+    'normal': 'NORM',
+    'lightmap': 'LIGHT',
+    'materialmap': 'MASK',
+    'fx': 'FX',
+    'alpha': 'ALPHA',
+    'outline': 'OUTLINE',
+    'shadow': 'AO',
+    'unknown': '?',
+}
+
+# order used when two types score the same
+_TEX_TYPE_ORDER = ['diffuse', 'normal', 'lightmap', 'materialmap', 'fx', 'alpha',
+                   'outline', 'shadow', 'unknown']
+
+# multi-character words, matched against whole tokens
+_TEX_TYPE_WORDS = {
+    'diffuse': {'diffuse', 'diff', 'basecolor', 'albedo', 'color', 'colour',
+                'basecolor', 'bc', 'base'},
+    'normal': {'normal', 'normalmap', 'nm', 'norm', 'nrm'},
+    'lightmap': {'lightmap', 'light', 'lm'},
+    'materialmap': {'materialmap', 'material', 'mask', 'channel', 'masks'},
+    'fx': {'fx', 'emissive', 'emission', 'glow', 'wenginefx', 'wengine',
+           'stockings', 'stockingmap', 'matcap'},
+    'alpha': {'alpha', 'opacity', 'transparency', 'trans'},
+    'outline': {'outline', 'outlinehair', 'edge'},
+    'shadow': {'ao', 'shadow', 'ambientocclusion'},
+}
+
+# suffix codes (last token only)
+_TEX_CODE_TYPES = {
+    'd': 'diffuse', 'diff': 'diffuse', 'bc': 'diffuse',
+    'n': 'normal', 'nm': 'normal',
+    'l': 'lightmap', 'lm': 'lightmap',
+    'm': 'materialmap', 'mm': 'materialmap',
+    'a': 'alpha', 'ao': 'shadow', 'z': 'shadow',
+}
+
+# folder names that give away the map type
+_TEX_DIR_TYPES = {
+    'lightmap': 'lightmap', 'lightmaps': 'lightmap',
+    'normalmap': 'normal', 'normalmaps': 'normal', 'normal': 'normal',
+    'materialmap': 'materialmap', 'materialmaps': 'materialmap',
+    'mask': 'materialmap', 'masks': 'materialmap',
+    'diffuse': 'diffuse', 'albedo': 'diffuse', 'basecolor': 'diffuse',
+    'alpha': 'alpha', 'opacity': 'alpha',
+    'fx': 'fx', 'emissive': 'fx', 'wenginefx': 'fx',
+    'outline': 'outline',
+}
+
+_TEX_TYPE_CACHE = None
+_TEX_TYPE_CACHE_VERSION = 3
+_TEX_TYPE_DIRTY = False
+
+
+def _split_name_tokens(text):
+    """Split a file / resource name into lowercase tokens (camelCase aware).
+
+    "SparxieBodyALightMap" -> ['sparxie', 'body', 'a', 'light', 'map']
+    """
+    base = os.path.splitext(os.path.basename(text or ''))[0]
+    tokens = []
+    for chunk in re.split(r'[^A-Za-z0-9]+', base):
+        for m in re.finditer(r'[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+', chunk):
+            tokens.append(m.group(0).lower())
+    return tokens
+
+
+def type_from_name(name):
+    """Guess the map type from a file or resource name, or None."""
+    if not name:
+        return None
+    stem = os.path.splitext(os.path.basename(name))[0]
+    # separator-delimited suffix ("Body_L", "normal_D", "shared L")
+    sep_tokens = [t for t in re.split(r'[^A-Za-z0-9]+', stem) if t]
+    if len(sep_tokens) > 1:
+        last = sep_tokens[-1].lower()
+        if len(last) <= 2 and last in _TEX_CODE_TYPES:
+            return _TEX_CODE_TYPES[last]
+    # CamelCase trailing code: only the 3Dmigoto letters, never "A"/"B"
+    # (SparxieBodyA is a body variant, not an alpha mask)
+    camel_tokens = _split_name_tokens(name)
+    if len(camel_tokens) > 1 and len(camel_tokens[-1]) == 1:
+        code = camel_tokens[-1]
+        if code in ('d', 'n', 'l', 'm', 'z'):
+            return _TEX_CODE_TYPES[code]
+    for tok in camel_tokens:
+        for tex_type, words in _TEX_TYPE_WORDS.items():
+            if tok in words:
+                return tex_type
+    return None
+
+
+def type_from_folder(path):
+    """Guess the map type from the parent folder names, or None."""
+    if not path:
+        return None
+    parts = path.replace('\\', '/').split('/')[:-1]
+    for part in reversed(parts):
+        found = _TEX_DIR_TYPES.get(part.lower())
+        if found:
+            return found
+    return None
+
+
+def _type_cache_path():
+    import tempfile
+    temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
+    os.makedirs(temp_dir, exist_ok=True)
+    return os.path.join(temp_dir, 'tex_types.json')
+
+
+def _load_type_cache():
+    global _TEX_TYPE_CACHE
+    if _TEX_TYPE_CACHE is None:
+        _TEX_TYPE_CACHE = {}
+        try:
+            import json
+            with open(_type_cache_path(), 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            # Old caches were written with a different rule set: drop them.
+            if isinstance(data, dict) and data.get('v') == _TEX_TYPE_CACHE_VERSION:
+                files = data.get('files')
+                if isinstance(files, dict):
+                    _TEX_TYPE_CACHE = files
+        except Exception:
+            _TEX_TYPE_CACHE = {}
+    return _TEX_TYPE_CACHE
+
+
+def _save_type_cache():
+    global _TEX_TYPE_DIRTY
+    if not _TEX_TYPE_DIRTY:
+        return
+    try:
+        import json
+        with open(_type_cache_path(), 'w', encoding='utf-8') as f:
+            json.dump({'v': _TEX_TYPE_CACHE_VERSION, 'files': _TEX_TYPE_CACHE or {}}, f)
+        _TEX_TYPE_DIRTY = False
+    except Exception:
+        pass
+
+
+def _probe_texture_uncached(filepath):
+    """Inspect a texture file itself. Returns {'type', 'source', 'conf'} or None."""
+    # 1) DDS header (cheap, no pixels needed)
+    fmt = check_dds_format(filepath) if filepath.lower().endswith('.dds') else None
+    if fmt in (83, 84):  # BC5_UNORM / BC5_SNORM: two-channel = normal map
+        return {'type': 'normal', 'source': 'fmt:BC5', 'conf': 0.95}
+    if fmt in (61, 49, 80, 81):  # R8 / R8G8 / BC4: single channel = mask
+        return {'type': 'alpha', 'source': 'fmt:1ch', 'conf': 0.8}
+    color_fmt = fmt in (71, 72, 74, 75, 77, 78, 85, 87, 88, 91, 93, 95, 96,
+                        98, 99, 28, 29)
+
+    # 2) pixel statistics on a small downscale
+    try:
+        from PIL import Image as PILImage
+        import numpy as np
+        img = PILImage.open(filepath)
+        img.load()
+        small = img.convert('RGBA').resize((64, 64), PILImage.BILINEAR)
+        a = np.asarray(small, dtype=np.float32) / 255.0
+        r, g, b, al = a[..., 0], a[..., 1], a[..., 2], a[..., 3]
+        rgb = a[..., :3]
+        colorfulness = float(np.mean(rgb.max(axis=-1) - rgb.min(axis=-1)))
+        blue = float(b.mean() - max(r.mean(), g.mean()))
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        lum_std = float(lum.std())
+        alpha_zero = float((al < 0.04).mean())
+        q = (rgb * 7).round().astype(np.int16)
+        uniq = len({tuple(v) for v in q.reshape(-1, 3)})
+    except Exception:
+        # Pillow cannot decode every DXGI format; the header still tells us it
+        # is a colour format, which is weak evidence for "diffuse".
+        if color_fmt:
+            return {'type': 'diffuse', 'source': 'fmt:color', 'conf': 0.45}
+        return None
+
+    stats = {'alpha_zero': alpha_zero, 'colorfulness': colorfulness,
+             'lum_std': lum_std, 'uniq': uniq}
+    if blue > 0.35 and colorfulness > 0.35:
+        return {'type': 'normal', 'source': 'px:blue', 'conf': 0.8, **stats}
+    # Game light maps bake shading into the RG channels (yellow/green look),
+    # material masks pack channel data the same way; light maps are far more
+    # common in these mod packs, so that is the safer label.
+    if colorfulness > 0.35 and blue < -0.35:
+        return {'type': 'lightmap', 'source': 'px:channels', 'conf': 0.55, **stats}
+    if alpha_zero > 0.9 or uniq <= 3:
+        return {'type': 'alpha', 'source': 'px:mask', 'conf': 0.7, **stats}
+    if colorfulness < 0.05 and lum_std < 0.05:
+        return {'type': 'alpha', 'source': 'px:flat', 'conf': 0.6, **stats}
+    return {'type': 'diffuse', 'source': 'px:color', 'conf': 0.5, **stats}
+
+
+def probe_texture_type(filepath, use_cache=True):
+    """Classify a texture from its own bytes (cached by path+size+mtime)."""
+    global _TEX_TYPE_DIRTY
+    if not filepath or not os.path.isfile(filepath):
+        return None
+    key = os.path.normcase(os.path.abspath(filepath))
+    cache = _load_type_cache() if use_cache else {}
+    try:
+        st = os.stat(filepath)
+        sig = f'{st.st_size}:{int(st.st_mtime)}'
+    except OSError:
+        return None
+    hit = cache.get(key)
+    if hit and hit.get('sig') == sig:
+        return hit.get('result')
+    result = _probe_texture_uncached(filepath)
+    if result is not None and use_cache:
+        cache[key] = {'sig': sig, 'result': result}
+        _TEX_TYPE_DIRTY = True
+        _save_type_cache()
+    return result
+
+
+def classify_texture_ex(name, path=None, resource_names=(), probe=False):
+    """Classify a texture using all available evidence.
+
+    Returns (type, source, confidence). Sources: 'resource', 'name', 'folder',
+    'fmt:BC5', 'px:*', '' when nothing could be decided.
+    """
+    scores = {}
+
+    def _vote(tex_type, source, weight):
+        if not tex_type:
+            return
+        entry = scores.setdefault(tex_type, {'w': 0.0, 'src': source})
+        entry['w'] += weight
+        if weight > entry.get('best', 0):
+            entry['best'] = weight
+            entry['src'] = source
+
+    for res in resource_names or ():
+        _vote(type_from_name(res), 'resource', 4.0)
+    _vote(type_from_name(name or ''), 'name', 3.0)
+    if path:
+        _vote(type_from_folder(path), 'folder', 2.5)
+        # Only spend time on the pixels when the metadata said nothing
+        if probe and not scores:
+            info = probe_texture_type(path)
+            if info:
+                _vote(info['type'], info['source'], 1.5)
+
+    if not scores:
+        return 'unknown', '', 0.0
+
+    def _rank(item):
+        tex_type, data = item
+        order = _TEX_TYPE_ORDER.index(tex_type) if tex_type in _TEX_TYPE_ORDER else 99
+        return (data['w'], -order)
+
+    best_type, best = max(scores.items(), key=_rank)
+    conf = {4.0: 0.95, 3.0: 0.9, 2.5: 0.8}.get(best['best'], 0.6)
+    return best_type, best['src'], conf
+
+
+def clear_texture_type_cache():
+    """Forget every cached texture-type probe (used by tests / tools)."""
+    global _TEX_TYPE_CACHE, _TEX_TYPE_DIRTY
+    _TEX_TYPE_CACHE = {}
+    _TEX_TYPE_DIRTY = True
+    _save_type_cache()
+
+
+# ============================================================
+# Texture discovery / catalog
+# ============================================================
+# A mod folder is rarely flat: the INI may live in "resources/", the model
+# textures may live in "Textures/" next to the INI, in the parent folder
+# ("Denia interface/mod.ini" + "../Textures" + "../img.ini") or in nested
+# sub folders ("textures/head/Base.dds").  The catalog below builds one
+# picture of every texture the INI family actually references, resolves the
+# real file on disk (case-insensitive, name-only fallback) and produces a
+# clean DDS-only list for the UI.
+
+TEXTURE_EXTS = ('.dds', '.png', '.jpg', '.jpeg', '.tga', '.bmp')
+
+# Folder names that hold menu/toggle/UI art, never model textures
+_GUI_DIR_NAMES = {
+    'toggles', 'toggle', 'res_gui', 'gui', 'ui', 'menu', 'buttonui',
+    'buttons', 'icons', 'icon', 'gui_res',
+}
+
+# File name fragments that mark menu/UI art
+_GUI_NAME_KEYWORDS = (
+    'menu', 'slot', 'hover', 'button', 'icon', 'logo', 'preview',
+    'background', 'title', 'progress', 'cursor', 'font', 'tooltip',
+)
+
+# Folder names that indicate "the INI sits inside a sub folder of the mod"
+_SUBFOLDER_HINTS = {
+    'resources', 'resource', 'meshes', 'mesh', 'textures', 'texture',
+    'tex', 'char', 'chars', 'models', 'model', 'data', 'bin',
+}
+
+# Safety cap so a badly chosen mod root (e.g. the Desktop) cannot stall import
+_MAX_SCAN_FILES = 40000
+
+
+def _ext_of(path):
+    return os.path.splitext(path)[1].lower()
+
+
+def is_texture_file(path):
+    """True for files with a recognised image extension."""
+    return _ext_of(path) in TEXTURE_EXTS
+
+
+def is_gui_texture(path):
+    """True for menu / toggle / UI images (not model textures)."""
+    if not path:
+        return False
+    norm = path.replace('\\', '/').lower()
+    parts = norm.split('/')
+    if any(p in _GUI_DIR_NAMES for p in parts[:-1]):
+        return True
+    stem = os.path.splitext(parts[-1])[0]
+    return any(kw in stem for kw in _GUI_NAME_KEYWORDS)
+
+
+def detect_mod_root(ini_dir):
+    """Return the mod root folder for an INI directory.
+
+    Climbs one level up when the INI sits in a sub folder (resources/,
+    Meshes/, ...) or when the parent folder clearly belongs to the same mod
+    (it holds a shared Textures folder or a texture INI such as img.ini).
+    That is what lets "Denia interface/mod.ini" see the shared
+    "../Textures" plus the sibling "Denia liber/Textures" sets.
+    """
+    ini_dir = os.path.abspath(ini_dir)
+    parent = os.path.dirname(ini_dir)
+    if not parent or parent == ini_dir:
+        return ini_dir
+    try:
+        siblings = os.listdir(parent)
+    except OSError:
+        return ini_dir
+    if os.path.basename(ini_dir).lower() in _SUBFOLDER_HINTS:
+        return parent
+    # The parent counts as the mod root when it carries the mod's shared
+    # texture folder or a texture INI (WWMI splits mod.ini / img.ini that way).
+    has_tex_dir = any(os.path.isdir(os.path.join(parent, s)) and
+                      s.lower() in ('textures', 'texture', 'tex') for s in siblings)
+    has_tex_ini = any(os.path.isfile(os.path.join(parent, s)) and
+                      s.lower() in ('img.ini', 'textures.ini', 'tex.ini') for s in siblings)
+    if has_tex_dir or has_tex_ini:
+        return parent
+    return ini_dir
+
+
+def build_file_index(roots, max_depth=4):
+    """Index every file under roots: {relative_lower: path} and {name_lower: path}."""
+    rel_index = {}
+    name_index = {}
+    count = 0
+    for root in roots:
+        root = os.path.abspath(root)
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.rstrip('\\/').count(os.sep)
+        for dirpath, dirnames, filenames in os.walk(root):
+            depth = dirpath.rstrip('\\/').count(os.sep) - base_depth
+            dirnames[:] = [d for d in dirnames
+                           if d.lower() not in ('__pycache__', '.git', '.svn')]
+            if depth >= max_depth:
+                dirnames[:] = []
+            for f in filenames:
+                fp = os.path.join(dirpath, f)
+                rel = os.path.relpath(fp, root).replace('\\', '/').lower()
+                rel_index.setdefault(rel, fp)
+                name_index.setdefault(f.lower(), fp)
+                count += 1
+            if count >= _MAX_SCAN_FILES:
+                print(f"  [Migoto] File index capped at {count} files under {root}")
+                return rel_index, name_index
+    return rel_index, name_index
+
+
+def iter_related_ini_files(ini_path, mod_root=None):
+    """The INI itself plus top-level INIs in its folder (and in the parent
+    folder when the mod root is one level above).
+
+    Parent-level INIs matter: WWMI mods often split mesh (mod.ini) and
+    textures (img.ini) into two files, and the texture one may sit one
+    folder above the mesh one.
+    """
+    ini_path = os.path.abspath(ini_path)
+    ini_dir = os.path.dirname(ini_path)
+    found = [ini_path]
+    dirs = [ini_dir]
+    if mod_root:
+        mod_root = os.path.abspath(mod_root)
+        if os.path.normcase(mod_root) != os.path.normcase(ini_dir):
+            dirs.append(mod_root)
+    else:
+        parent = os.path.dirname(ini_dir)
+        if parent and parent != ini_dir:
+            dirs.append(parent)
+    for d in dirs:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            if not n.lower().endswith('.ini') or n.lower() == 'desktop.ini':
+                continue
+            fp = os.path.join(d, n)
+            if os.path.isfile(fp) and fp not in found:
+                found.append(fp)
+    return found
+
+
+def scan_ini_texture_refs(ini_files):
+    """Collect texture resource definitions and texture-slot references.
+
+    Returns (entries, sections):
+      entries  - [{'resource', 'filename', 'ini', 'dir'}]
+      sections - {section_lower: {'hash': h, 'refs': [resource_name, ...]}}
+    """
+    entries = []
+    sections = {}
+    for ini in ini_files:
+        ini_dir = os.path.dirname(ini)
+        current = None
+        try:
+            with open(ini, 'r', encoding='utf-8', errors='ignore') as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith(';'):
+                        continue
+                    if s.startswith('[') and s.endswith(']'):
+                        current = s[1:-1]
+                        sections.setdefault(current.lower(),
+                                            {'hash': None, 'refs': []})
+                        continue
+                    if '=' not in s or not current:
+                        continue
+                    key, val = s.split('=', 1)
+                    key, val = key.strip(), val.strip()
+                    info = sections[current.lower()]
+                    key_lower = key.lower()
+                    if key_lower == 'hash':
+                        info['hash'] = val.lower()
+                    elif key_lower == 'filename':
+                        if current.lower().startswith('resource') and is_texture_file(val):
+                            entries.append({
+                                'resource': current,
+                                'filename': val,
+                                'ini': ini,
+                                'dir': ini_dir,
+                            })
+                    elif key_lower == 'this' or key_lower.startswith('ps-t') \
+                            or key_lower.startswith('cs-t'):
+                        ref = val[4:].strip() if val.lower().startswith('ref ') else val
+                        if ref.lower().startswith('resource'):
+                            info['refs'].append(ref)
+        except OSError:
+            continue
+    return entries, sections
+
+
+def resolve_texture_file(filename, ini_dir, mod_root, rel_index, name_index):
+    """Resolve an INI texture filename to a real path on disk."""
+    if not filename:
+        return None
+    fn = filename.replace('\\', '/').strip()
+    if not fn:
+        return None
+    for base in (ini_dir, mod_root):
+        cand = os.path.normpath(os.path.join(base, fn))
+        if os.path.isfile(cand):
+            return cand
+    low = fn.lower()
+    if low in rel_index:
+        return rel_index[low]
+    base_name = os.path.basename(low)
+    if base_name in name_index:
+        return name_index[base_name]
+    return None
+
+
+def _module_tokens(text):
+    """Split a resource / file name into lowercase word tokens."""
+    base = os.path.splitext(os.path.basename(text or ''))[0]
+    base = re.sub(r'^resource', '', base, flags=re.IGNORECASE)
+    base = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', ' ', base)
+    drop = {'resource', 'texture', 'tex', 'dds', 'diffuse', 'normalmap',
+            'normal', 'lightmap', 'light', 'map', 'skin', 'base', 'the'}
+    toks = [t for t in re.split(r'[^a-z0-9]+', base.lower()) if len(t) >= 3]
+    return [t for t in toks if t not in drop]
+
+
+def find_best_texture(path_hint, candidates):
+    """Pick the texture whose path best matches a resource/section name."""
+    hint_type = classify_texture(path_hint or '')
+    hint_tokens = _module_tokens(path_hint)
+    if not hint_tokens and hint_type == 'unknown':
+        return None
+    best, best_score = None, 0
+    for fp in candidates:
+        rel = fp.replace('\\', '/').lower()
+        score = 0
+        for tok in hint_tokens:
+            if tok in rel:
+                score += 2
+        if hint_type != 'unknown' and classify_texture(fp) == hint_type:
+            score += 3
+        if score > best_score:
+            best, best_score = fp, score
+    return best if best_score >= 2 else None
+
+
+def build_texture_catalog(ini_path, mod_root=None):
+    """Build a complete texture picture for one mod INI family.
+
+    Returned dict keys:
+      mod_root   - folder used as the mod root (for relative paths / scans)
+      ini_files  - every INI that was consulted
+      resources  - [{'resource', 'filename', 'ini', 'dir', 'path'}]
+      by_resource- {resource_lower: absolute_path}
+      by_hash    - {texture_override_hash: absolute_path}
+      components - {component_number: [absolute_path, ...]}
+      list       - [{'path', 'category'}] clean texture list for the UI (DDS)
+      paths      - [absolute_path, ...] same as list, flat
+    """
+    ini_path = os.path.abspath(ini_path)
+    ini_dir = os.path.dirname(ini_path)
+    mod_root = os.path.abspath(mod_root or detect_mod_root(ini_dir))
+
+    roots = [mod_root]
+    if os.path.normcase(ini_dir) != os.path.normcase(mod_root):
+        roots.append(ini_dir)
+    rel_index, name_index = build_file_index(roots)
+
+    ini_files = iter_related_ini_files(ini_path, mod_root)
+    entries, sections = scan_ini_texture_refs(ini_files)
+
+    resources = []
+    by_resource = {}
+    for e in entries:
+        rec = dict(e)
+        rec['path'] = resolve_texture_file(e['filename'], e['dir'], mod_root,
+                                           rel_index, name_index)
+        resources.append(rec)
+        if rec['path']:
+            by_resource.setdefault(e['resource'].lower(), rec['path'])
+
+    # Texture override hash -> replacement texture (diffuse refs ranked first)
+    by_hash = {}
+    for sec_lower, info in sections.items():
+        h = info.get('hash')
+        if not h:
+            continue
+        refs = [(ref, by_resource.get(ref.lower())) for ref in info.get('refs', [])]
+        refs = [(ref, fp) for ref, fp in refs if fp]
+
+        def _rank(item):
+            t = classify_texture(item[0])
+            return 0 if t == 'diffuse' else (2 if t in ('normal', 'lightmap', 'shadow') else 1)
+        refs.sort(key=_rank)
+        for _ref, fp in refs:
+            if h not in by_hash:
+                by_hash[h] = fp
+            if _rank((_ref, fp)) == 0:
+                by_hash[h] = fp
+                break
+
+    # Component number -> textures (WWMI/ZZMI name them "Components-3",
+    # other authors use "TextureOverrideComponent3")
+    components = {}
+    for rec in resources:
+        fp = rec['path']
+        if not fp:
+            continue
+        low_name = rec['filename'].replace('\\', '/').lower()
+        for m in re.finditer(r'components?-([0-9-]+)', low_name):
+            for num in m.group(1).split('-'):
+                if not num:
+                    continue
+                bucket = components.setdefault(int(num), [])
+                if fp not in bucket:
+                    bucket.append(fp)
+    for sec_lower, info in sections.items():
+        m = re.search(r'component\s*0*(\d+)', sec_lower)
+        if not m:
+            continue
+        bucket = components.setdefault(int(m.group(1)), [])
+        resolved_refs = [(ref, by_resource.get(ref.lower())) for ref in info.get('refs', [])]
+        resolved_refs = [(ref, fp) for ref, fp in resolved_refs if fp]
+        # Diffuse first, then unknown, normal/light maps last
+        def _rank(item):
+            t = classify_texture(item[0])
+            return 0 if t == 'diffuse' else (2 if t in ('normal', 'lightmap', 'shadow') else 1)
+        resolved_refs.sort(key=_rank)
+        for _ref, fp in resolved_refs:
+            if fp not in bucket:
+                bucket.append(fp)
+
+    # Drop component numbers that ended up with no texture at all
+    components = {num: texs for num, texs in components.items() if texs}
+
+    def _category(fp):
+        try:
+            rel = os.path.relpath(os.path.dirname(fp), mod_root)
+        except ValueError:
+            return 'external'
+        return 'root' if rel in ('.', '') else rel.replace('\\', '/')
+
+    def _add(target, seen, fp):
+        if not fp or not os.path.isfile(fp) or is_gui_texture(fp):
+            return
+        key = os.path.normcase(os.path.abspath(fp))
+        if key in seen:
+            return
+        seen.add(key)
+        target.append({'path': fp, 'category': _category(fp)})
+
+    referenced = []
+    seen = set()
+    for rec in resources:
+        _add(referenced, seen, rec['path'])
+
+    # Every texture file that physically sits in the mod folder tree. This
+    # picks up textures the INIs never mention (alternate outfits, sibling
+    # parts such as "Denia liber/Textures", unreferenced variants) so the
+    # browser shows the complete set instead of only the referenced subset.
+    scanned = []
+    seen_scan = set()
+    scan_count = 0
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.rstrip('\\/').count(os.sep)
+        for dirpath, dirnames, filenames in os.walk(root):
+            depth = dirpath.rstrip('\\/').count(os.sep) - base_depth
+            dirnames[:] = [d for d in dirnames
+                           if d.lower() not in ('__pycache__', '.git', 'meshes', 'hlsl')]
+            if depth >= 4:
+                dirnames[:] = []
+            for f in sorted(filenames):
+                scan_count += 1
+                if is_texture_file(f):
+                    _add(scanned, seen_scan, os.path.join(dirpath, f))
+            if scan_count >= _MAX_SCAN_FILES:
+                print(f"  [Migoto] Texture scan capped at {scan_count} files under {root}")
+                break
+
+    def _split(files):
+        dds = [t for t in files if _ext_of(t['path']) == '.dds']
+        other = [t for t in files if _ext_of(t['path']) != '.dds']
+        return dds, other
+
+    def _sortkey(t):
+        return (t['category'] != 'root', t['category'].lower(),
+                os.path.basename(t['path']).lower())
+
+    def _in_texture_dir(path):
+        parts = path.replace('\\', '/').lower().split('/')[:-1]
+        return any(p in ('textures', 'texture', 'tex') for p in parts)
+
+    ref_dds, ref_other = _split(referenced)
+    scan_dds, scan_other = _split(scanned)
+    # Unreferenced images inside a "Textures" folder are still shipped assets
+    # (e.g. the author's extra jpg replacements); stray images sitting next to
+    # the INI (credits photos, readme screenshots) are ignored.
+    scan_other = [t for t in scan_other if _in_texture_dir(t['path'])]
+
+    # Order: INI-referenced DDS -> INI-referenced other formats -> remaining
+    # DDS in the folder -> remaining images inside Textures folders.
+    groups = [ref_dds, ref_other, scan_dds, scan_other]
+    if not any(groups):
+        groups = [scan_dds or scan_other]
+
+    listed = []
+    seen_final = set()
+    for group in groups:
+        for t in sorted(group, key=_sortkey):
+            key = os.path.normcase(os.path.abspath(t['path']))
+            if key in seen_final:
+                continue
+            seen_final.add(key)
+            listed.append(t)
+
+    # ---- texture function classification ----
+    res_names_by_path = {}
+    for rec in resources:
+        if rec['path']:
+            key = os.path.normcase(os.path.abspath(rec['path']))
+            res_names_by_path.setdefault(key, []).append(rec['resource'])
+
+    import time as _time
+    probe_budget = {'count': 0, 'seconds': 0.0,
+                    'max_count': 256, 'max_seconds': 8.0}
+    type_by_path = {}
+    type_counts = {}
+    for entry in listed:
+        fp = entry['path']
+        key = os.path.normcase(os.path.abspath(fp))
+        allow_probe = (probe_budget['count'] < probe_budget['max_count'] and
+                       probe_budget['seconds'] < probe_budget['max_seconds'])
+        started = _time.time()
+        tex_type, source, conf = classify_texture_ex(
+            os.path.basename(fp), fp, res_names_by_path.get(key, ()),
+            probe=allow_probe)
+        if allow_probe:
+            probe_budget['count'] += 1
+            probe_budget['seconds'] += _time.time() - started
+        entry['type'] = tex_type
+        entry['type_source'] = source
+        entry['type_conf'] = conf
+        entry['type_label'] = _TEX_TYPE_LABELS.get(tex_type, tex_type)
+        entry['type_short'] = _TEX_TYPE_SHORT.get(tex_type, '?')
+        type_by_path[key] = tex_type
+        type_counts[tex_type] = type_counts.get(tex_type, 0) + 1
+
+    return {
+        'ini_path': ini_path,
+        'ini_dir': ini_dir,
+        'mod_root': mod_root,
+        'ini_files': ini_files,
+        'resources': resources,
+        'by_resource': by_resource,
+        'by_hash': by_hash,
+        'components': components,
+        'list': listed,
+        'paths': [t['path'] for t in listed],
+        'type_by_path': type_by_path,
+        'type_counts': type_counts,
+    }
+
+
+def _texture_type_of_path(path, catalog):
+    """Cached functional type for a texture path."""
+    key = os.path.normcase(os.path.abspath(path))
+    tex_type = catalog.get('type_by_path', {}).get(key)
+    if tex_type:
+        return tex_type
+    tex_type, _src, _conf = classify_texture_ex(
+        os.path.basename(path), path, (), probe=False)
+    return tex_type
+
+
+def _component_number(section):
+    m = re.search(r'component\s*0*(\d+)', section or '', re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+def _fuzzy_texture_candidates(hint, paths, limit=6):
+    """Textures whose names/paths resemble a section name, best first.
+
+    Directory tokens count higher than file-name tokens: "SparxieHeadA" must
+    prefer "textures/head/Base.dds" over "SparxieBodyADiffuse.dds".
+    """
+    hint_type = type_from_name(hint or '')
+    tokens = _module_tokens(hint or '')
+    if not tokens and not hint_type:
+        return []
+    scored = []
+    for fp in paths:
+        rel = fp.replace('\\', '/').lower()
+        base = os.path.basename(rel)
+        dirs = rel[:-len(base)] if base else rel
+        score = 0
+        for tok in tokens:
+            if tok in dirs:
+                score += 3
+            elif tok in base:
+                score += 2
+        if hint_type and type_from_name(fp) == hint_type:
+            score += 3
+        if score >= 2:
+            scored.append((score, fp))
+    scored.sort(key=lambda item: -item[0])
+    return [fp for _score, fp in scored[:limit]]
+
+
+def _pick_diffuse(candidates, probe_limit=6):
+    """Pick the most plausible base-colour texture among diffuse candidates.
+
+    Opaque images win (a bunny-suit cut-out is a variant, not the default
+    look); ties keep the candidate order, which already encodes priority.
+    """
+    if len(candidates) == 1:
+        return candidates[0]
+    best = None
+    for index, fp in enumerate(candidates):
+        score = -0.05 * index
+        if index < probe_limit:
+            info = probe_texture_type(fp)
+            if info:
+                alpha_zero = info.get('alpha_zero')
+                if alpha_zero is not None:
+                    if alpha_zero < 0.2:
+                        score += 2.0
+                    elif alpha_zero > 0.6:
+                        score -= 1.5
+        try:
+            score += min(os.path.getsize(fp) / 1e8, 0.5)
+        except OSError:
+            pass
+        if best is None or score > best[0]:
+            best = (score, fp)
+    return best[1] if best else candidates[0]
+
+
+def _stem_without_type(name):
+    """Tokens of a texture name with functional words removed."""
+    extra = {'map', 'maps', 'tex', 'texture', 'textures'}
+    return {t for t in _split_name_tokens(name)
+            if t not in _TEX_CODE_TYPES and t not in extra and
+            not any(t in words for words in _TEX_TYPE_WORDS.values())}
+
+
+def _find_sibling_texture(diffuse_path, tex_type, paths, catalog=None):
+    """Find the texture of another type that belongs to the same family.
+
+    "SparxieBodyADiffuse.dds" -> "SparxieBodyALightMap.dds": same folder,
+    same name except for the functional words.
+    """
+    if not diffuse_path:
+        return None
+    stem = _stem_without_type(os.path.basename(diffuse_path))
+    if not stem:
+        return None
+    folder = os.path.dirname(diffuse_path)
+    same_dir, other_dir = [], []
+    for fp in paths:
+        if os.path.normcase(fp) == os.path.normcase(diffuse_path):
+            continue
+        if catalog is not None:
+            cand_type = _texture_type_of_path(fp, catalog)
+        else:
+            cand_type = type_from_name(fp)
+        if cand_type != tex_type:
+            continue
+        if _stem_without_type(os.path.basename(fp)) != stem:
+            continue
+        (same_dir if os.path.normcase(os.path.dirname(fp)) ==
+         os.path.normcase(folder) else other_dir).append(fp)
+    ordered = same_dir + other_dir
+    return ordered[0] if ordered else None
+
+
+def _section_candidate_groups(dc, catalog):
+    """Ordered (kind, paths) candidate groups for one draw call section.
+
+    kind is one of 'explicit', 'component', 'hash', 'fuzzy'.
+    """
+    groups = []
+    by_res = catalog.get('by_resource', {})
+    explicit = []
+    for ref in (dc.get('textures') or {}).values():
+        fp = by_res.get((ref or '').lower())
+        if fp and fp not in explicit:
+            explicit.append(fp)
+    if explicit:
+        groups.append(('explicit', explicit))
+
+    comp_num = _component_number(dc.get('section'))
+    if comp_num is not None:
+        comp = catalog.get('components', {}).get(comp_num)
+        if comp:
+            groups.append(('component', list(comp)))
+
+    h = (dc.get('hash') or '').lower()
+    if h and h in catalog.get('by_hash', {}):
+        groups.append(('hash', [catalog['by_hash'][h]]))
+
+    hint = dc.get('section') or dc.get('name') or ''
+    fuzzy = _fuzzy_texture_candidates(hint, catalog.get('paths', []))
+    if fuzzy:
+        groups.append(('fuzzy', fuzzy))
+    return groups
+
+
+def build_section_texture_map(draw_calls, catalog, include_special=True):
+    """Map every draw call section to the textures it should use.
+
+    Returns {section: {'diffuse': path, 'normal': path, 'lightmap': path, ...}}
+    and stores the candidate pool on each draw call as dc['_all_textures'].
+
+    Priority for each candidate pool: explicit INI slot refs -> Component-N
+    pool -> texture-override hash -> name similarity. The diffuse slot is only
+    filled with textures classified as base colour (or unclassifiable ones);
+    light/normal/mask/alpha maps are never used as base colour. Special maps
+    are taken from the high-confidence pools, or from the sibling texture of
+    the chosen diffuse ("...Diffuse.dds" -> "...LightMap.dds").
+    """
+    result = {}
+    explicit_sections = set()
+    catalog_paths = catalog.get('paths', [])
+    for dc in draw_calls:
+        sec = dc.get('section') or ''
+        if sec in result:
+            continue
+
+        groups = _section_candidate_groups(dc, catalog)
+        pools = []
+        seen = set()
+        typed_groups = []
+        for kind, group in groups:
+            typed = {}
+            for fp in group:
+                key = os.path.normcase(os.path.abspath(fp))
+                if key in seen:
+                    continue
+                seen.add(key)
+                pools.append(fp)
+                typed.setdefault(_texture_type_of_path(fp, catalog), []).append(fp)
+            if typed:
+                typed_groups.append((typed, kind == 'fuzzy'))
+
+        chosen = {}
+        # Diffuse: first candidate group that actually contains base-colour art.
+        for typed, is_fuzzy in typed_groups:
+            if typed.get('diffuse'):
+                # Loose name matches are already ordered best-first: keep that
+                # order instead of second-guessing it with pixel heuristics.
+                chosen['diffuse'] = (typed['diffuse'][0] if is_fuzzy
+                                     else _pick_diffuse(typed['diffuse']))
+                break
+        if 'diffuse' not in chosen:
+            for typed, _fuzzy in typed_groups:
+                if typed.get('unknown'):
+                    chosen['diffuse'] = typed['unknown'][0]
+                    break
+
+        if include_special:
+            trusted = [typed for typed, fuzzy in typed_groups if not fuzzy]
+            for tex_type in ('normal', 'lightmap', 'materialmap', 'fx',
+                             'shadow', 'outline', 'alpha'):
+                for typed in trusted:
+                    if typed.get(tex_type):
+                        chosen[tex_type] = typed[tex_type][0]
+                        break
+            # Then sibling textures of the chosen diffuse
+            for tex_type in ('normal', 'lightmap', 'materialmap', 'fx',
+                             'shadow', 'outline'):
+                if tex_type in chosen:
+                    continue
+                sibling = _find_sibling_texture(chosen.get('diffuse'), tex_type,
+                                                catalog_paths, catalog)
+                if sibling:
+                    chosen[tex_type] = sibling
+
+        if chosen:
+            result[sec] = chosen
+            dc['_all_textures'] = pools
+            if any(kind == 'explicit' for kind, _g in groups):
+                explicit_sections.add(sec)
+
+    # Hash-group sharing: authors of WWMI/EFMI mods often declare the texture
+    # slots on one component of the mesh only (the other components reuse the
+    # same material). Share that explicit assignment inside the hash group.
+    hash_sections = {}
+    for dc in draw_calls:
+        h = (dc.get('hash') or '').lower()
+        if h:
+            sec = dc.get('section') or ''
+            if sec not in hash_sections.setdefault(h, []):
+                hash_sections[h].append(sec)
+    for h, secs in hash_sections.items():
+        sources = [s for s in secs if s in explicit_sections and result.get(s)]
+        if not sources:
+            continue
+        source_map = dict(result[sources[0]])
+        for sec in secs:
+            if sec == sources[0]:
+                continue
+            if result.get(sec, {}).get('diffuse'):
+                continue
+            merged = dict(result.get(sec, {}))
+            for tex_type, fp in source_map.items():
+                merged.setdefault(tex_type, fp)
+            result[sec] = merged
+    return result
+
+
+def choose_section_texture(dc, catalog):
+    """Best-effort base-colour texture for one draw call section."""
+    section_map = build_section_texture_map([dc], catalog, include_special=False)
+    return (section_map.get(dc.get('section') or '') or {}).get('diffuse')
+
+
 def find_all_textures(ini_dir, resources, resolved, search_dirs=None):
     """Find ALL textures from resources, classified by type.
-    Returns dict: {resource_name: {'path': ..., 'type': ..., 'slot': ...}}
+    Returns dict: {resource_name: {'path': ..., 'type': ..., 'filename': ...}}
     """
     if search_dirs is None:
         search_dirs = [ini_dir]
@@ -1513,16 +3090,13 @@ def find_all_textures(ini_dir, resources, resolved, search_dirs=None):
     # From resolved resources
     for rname, rdata in resources.items():
         fname = rdata.get('filename', '')
-        if not fname:
-            continue
-        fl = fname.lower()
-        if not any(ext in fl for ext in ['.dds', '.png', '.jpg', '.tga']):
+        if not fname or not is_texture_file(fname):
             continue
 
         # Get resolved path
         fp = None
         if rname in resolved:
-            fp = resolved[rname]['path']
+            fp = resolved[rname].get('path')
         elif os.path.exists(os.path.join(ini_dir, fname)):
             fp = os.path.join(ini_dir, fname)
         if not fp or not os.path.exists(fp):
@@ -1534,9 +3108,12 @@ def find_all_textures(ini_dir, resources, resolved, search_dirs=None):
     return all_tex
 
 
-def assign_textures_to_material(mat, tex_assignments, name_prefix=''):
+def assign_textures_to_material(mat, tex_assignments, name_prefix='', link_alpha=False):
     """Assign multiple texture types to a material's Principled BSDF.
     tex_assignments: dict of {tex_type: filepath}
+    link_alpha: connect the alpha map to the BSDF (only for hair cut-outs;
+    attaching a stocking/makeup alpha to a body material would make it
+    needlessly transparent).
     """
     if not mat or not mat.use_nodes:
         return
@@ -1559,14 +3136,21 @@ def assign_textures_to_material(mat, tex_assignments, name_prefix=''):
         if not filepath or not os.path.exists(filepath):
             continue
 
+        # Alpha is only trusted for alpha masks (and for hair cut-outs that
+        # actually carry alpha data). Everywhere else it is turned off so a
+        # zero-alpha BC7 texture does not display as "empty"/invisible.
+        want_alpha = tex_type == 'alpha' or (link_alpha and tex_type == 'diffuse')
+        if want_alpha and tex_type != 'alpha':
+            want_alpha = _alpha_usable(filepath)
+
         # Load image
         img_name = f"{name_prefix}_{tex_type}"
-        img = load_dds(filepath, img_name)
+        img = load_dds(filepath, img_name, use_alpha=want_alpha)
         if not img:
             continue
 
         # Set color space
-        if tex_type in ('diffuse', 'fx'):
+        if tex_type in ('diffuse', 'fx', 'alpha'):
             img.colorspace_settings.name = 'sRGB'
         else:
             img.colorspace_settings.name = 'Non-Color'
@@ -1580,6 +3164,10 @@ def assign_textures_to_material(mat, tex_assignments, name_prefix=''):
         # Connect to appropriate BSDF input
         if tex_type == 'diffuse':
             links.new(tex_node.outputs['Color'], bsdf.inputs['Base Color'])
+            if link_alpha and want_alpha:
+                # Hair cards: the cut-out lives in the diffuse alpha channel
+                links.new(tex_node.outputs['Alpha'], bsdf.inputs['Alpha'])
+                mat.blend_method = 'CLIP'
         elif tex_type == 'normal':
             # Normal map needs a Normal Map node
             nm_node = nodes.new('ShaderNodeNormalMap')
@@ -1603,8 +3191,9 @@ def assign_textures_to_material(mat, tex_assignments, name_prefix=''):
             elif 'Emission' in bsdf.inputs:
                 links.new(tex_node.outputs['Color'], bsdf.inputs['Emission'])
         elif tex_type == 'alpha':
-            links.new(tex_node.outputs['Alpha'], bsdf.inputs['Alpha'])
-            mat.blend_method = 'CLIP'
+            if link_alpha:
+                links.new(tex_node.outputs['Alpha'], bsdf.inputs['Alpha'])
+                mat.blend_method = 'CLIP'
 
         y_offset -= 250
 
@@ -1628,32 +3217,56 @@ def find_texture_slots_from_ini(ini_path, draw_calls):
             key, val = key.strip(), val.strip()
 
             # Capture ps-t* and this = Resource references
-            if key.startswith('ps-t') and val.startswith('Resource'):
+            ref_val = val[4:].strip() if val.lower().startswith('ref ') else val
+            if key.startswith('ps-t') and ref_val.startswith('Resource'):
                 if current_section not in section_slots:
                     section_slots[current_section] = {}
-                section_slots[current_section][key] = val
-            elif key == 'this' and val.startswith('Resource'):
+                section_slots[current_section][key] = ref_val
+            elif key == 'this' and ref_val.startswith('Resource'):
                 if current_section not in section_slots:
                     section_slots[current_section] = {}
-                section_slots[current_section]['this'] = val
+                section_slots[current_section]['this'] = ref_val
+            elif key.lower().endswith(('diffuse', 'normalmap', 'lightmap')) and \
+                    val.lower().startswith('ref '):
+                if current_section not in section_slots:
+                    section_slots[current_section] = {}
+                kind = key.rsplit('\\', 1)[-1].rsplit('/', 1)[-1].lower()
+                section_slots[current_section][kind] = ref_val
 
     return section_slots
 
 
-def build_texture_assignment_map(ini_path, ini_dir, resources, resolved, draw_calls):
+def build_texture_assignment_map(ini_path, ini_dir, resources, resolved, draw_calls,
+                                 catalog=None):
     """Build texture assignments per draw call.
     Returns: {section_name: {'diffuse': path, 'lightmap': path, 'normal': path, ...}}
     """
     section_slots = find_texture_slots_from_ini(ini_path, draw_calls)
     all_tex = find_all_textures(ini_dir, resources, resolved)
 
-    # Build resource name -> path mapping
+    # Build resource name -> path mapping (catalog first: it also knows the
+    # textures declared by sibling INIs such as img.ini)
     res_to_path = {}
+    if catalog:
+        res_to_path.update(catalog.get('by_resource', {}))
     for rname, rdata in all_tex.items():
-        res_to_path[rname] = rdata['path']
+        res_to_path.setdefault(rname.lower(), rdata['path'])
         # Also add without 'Resource' prefix
         clean = rname.replace('Resource', '').lower()
-        res_to_path[clean] = rdata['path']
+        res_to_path.setdefault(clean, rdata['path'])
+
+    def _resolve(ref):
+        if not ref:
+            return None
+        if ref in resolved and resolved[ref].get('path'):
+            return resolved[ref]['path']
+        low = ref.lower()
+        if low in res_to_path:
+            return res_to_path[low]
+        # "ref ResourceX" leftovers
+        if low.startswith('ref '):
+            return res_to_path.get(low[4:].strip())
+        return None
 
     result = {}
 
@@ -1673,20 +3286,13 @@ def build_texture_assignment_map(ini_path, ini_dir, resources, resolved, draw_ca
             if not res_name:
                 continue
 
-            # Resolve resource to file path
-            fp = None
-            if res_name in resolved:
-                fp = resolved[res_name].get('path')
-            elif res_name in res_to_path:
-                fp = res_to_path[res_name]
-
+            fp = _resolve(res_name)
             if not fp or not os.path.exists(fp):
                 continue
 
-            # Classify by resource name or filename
-            tex_type = classify_texture(res_name)
-            if tex_type == 'unknown':
-                tex_type = classify_texture(fp)
+            # Classify by resource name, filename and folder
+            tex_type, _src, _conf = classify_texture_ex(
+                os.path.basename(fp), fp, (res_name,), probe=False)
 
             if tex_type != 'unknown' and tex_type not in tex_assign:
                 tex_assign[tex_type] = fp
@@ -1695,6 +3301,62 @@ def build_texture_assignment_map(ini_path, ini_dir, resources, resolved, draw_ca
             result[sec] = tex_assign
 
     return result
+
+
+def get_temp_png_path(filepath, tag=''):
+    """Stable, collision-free temp PNG path for a texture on disk."""
+    import tempfile
+    import hashlib
+    temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
+    os.makedirs(temp_dir, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(filepath))[0]
+    safe = re.sub(r'[^A-Za-z0-9._-]+', '_', stem).strip('_')[:48] or 'tex'
+    key = os.path.normcase(os.path.abspath(filepath))
+    digest = hashlib.md5(key.encode('utf-8', 'ignore')).hexdigest()[:8]
+    return os.path.join(temp_dir, f'{safe}_{digest}{tag}.png')
+
+
+def dds_to_png(filepath, tag='', fix_alpha=True):
+    """Convert a DDS to a cached PNG and return its path.
+
+    BC7 DDS files often ship with an all-zero alpha channel (mask textures);
+    forcing alpha to opaque stops Blender from making the whole mesh transparent.
+    """
+    from PIL import Image as PILImage
+    png_path = get_temp_png_path(filepath, tag)
+    if os.path.exists(png_path) and os.path.getsize(png_path) > 0:
+        return png_path
+    pil_img = PILImage.open(filepath)
+    if fix_alpha and pil_img.mode == 'RGBA':
+        r, g, b, a = pil_img.split()
+        a_data = list(a.getdata())
+        zero_ratio = sum(1 for v in a_data if v < 10) / max(len(a_data), 1)
+        if zero_ratio > 0.3:
+            a = PILImage.new('L', pil_img.size, 255)
+            pil_img = PILImage.merge('RGBA', (r, g, b, a))
+            print(f"  [Migoto] Fixed alpha ({zero_ratio:.0%} was zero): {os.path.basename(filepath)}")
+    elif pil_img.mode == 'RGB':
+        pil_img = pil_img.convert('RGBA')
+    pil_img.save(png_path)
+    return png_path
+
+
+def preview_png(filepath, tag='_prev'):
+    """Opaque PNG copy of a texture for the UI preview / list icons.
+
+    The in-panel preview must look like the UV editor does: colors of the RGB
+    channels, regardless of whether the mod left the alpha channel empty.
+    """
+    from PIL import Image as PILImage
+    png_path = get_temp_png_path(filepath, tag)
+    if os.path.exists(png_path) and os.path.getsize(png_path) > 0:
+        return png_path
+    img = PILImage.open(filepath)
+    img = img.convert('RGBA')
+    r, g, b, _a = img.split()
+    opaque = PILImage.new('L', img.size, 255)
+    PILImage.merge('RGBA', (r, g, b, opaque)).save(png_path)
+    return png_path
 
 
 def check_dds_format(filepath):
@@ -1712,84 +3374,90 @@ def check_dds_format(filepath):
         return None
 
 
-def load_dds(filepath, name):
-    """Load texture into Blender. Handles BC7 DDS conversion."""
+def _alpha_usable(filepath):
+    """True when the texture's alpha channel actually carries content.
+
+    Many BC7 mod textures ship an all-zero alpha channel (head Base.dds,
+    makeup overlays, ...). Using that alpha would make the mesh invisible and
+    makes the image look "empty" in the image editor, so those are displayed
+    with alpha ignored.
+    """
+    try:
+        info = probe_texture_type(filepath)
+        if info:
+            zero = info.get('alpha_zero')
+            if zero is not None:
+                return zero < 0.9
+    except Exception:
+        pass
+    return True
+
+
+def load_dds(filepath, name, fix_alpha=False, use_alpha=False):
+    """Load a texture into Blender.
+
+    DDS files are loaded natively so the image keeps the real file path from
+    the mod folder (no temp PNG in the blend). Only when the alpha channel has
+    to be trusted (hair cut-outs) or Blender cannot decode the format do we
+    fall back to a PNG conversion with the zero-alpha fix.
+    use_alpha=False installs the image with alpha ignored, which fixes the
+    "texture looks fully transparent" problem of zero-alpha BC7 files.
+    """
     if not filepath:
         return None
     if not os.path.exists(filepath):
         return None
-    if name in bpy.data.images:
-        return bpy.data.images[name]
+
+    existing = bpy.data.images.get(name)
+    if existing is not None:
+        try:
+            if os.path.normcase(bpy.path.abspath(existing.filepath)) == \
+                    os.path.normcase(os.path.abspath(filepath)):
+                return existing
+        except Exception:
+            return existing
+
+    is_diffuse = 'Diffuse' in name or 'diffuse' in name or 'Base' in name
+
+    def _finish(img):
+        img.name = name
+        try:
+            img.alpha_mode = 'STRAIGHT' if use_alpha else 'NONE'
+        except Exception:
+            pass
+        return img
 
     # For non-DDS files, load directly
     if not filepath.lower().endswith('.dds'):
         try:
-            img = bpy.data.images.load(filepath)
-            img.name = name
-            return img
+            return _finish(bpy.data.images.load(filepath))
         except Exception:
             return None
 
-    # Check DDS format - BC7 DDS files often have alpha=0 (mask textures)
-    # Blender reads the alpha channel and makes the mesh transparent
-    # Solution: convert BC7 DDS via PNG with alpha forced to 255
-    dds_fmt = check_dds_format(filepath)
-    is_diffuse = 'Diffuse' in name or 'diffuse' in name or 'Base' in name
-    if dds_fmt in (98, 99, 95, 83, 84):  # BC7_UNORM, BC7_SRGB, BC6H, BC5
-        # Convert via Pillow with alpha fix
+    # Native DDS loader (keeps the original file reference)
+    if not fix_alpha:
         try:
-            from PIL import Image as PILImage
-            import tempfile
-            temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
-            os.makedirs(temp_dir, exist_ok=True)
-            png_name = os.path.splitext(os.path.basename(filepath))[0] + '.png'
-            png_path = os.path.join(temp_dir, png_name)
-            if not os.path.exists(png_path):
-                pil_img = PILImage.open(filepath)
-                if pil_img.mode == 'RGBA':
-                    r, g, b, a = pil_img.split()
-                    a_data = list(a.getdata())
-                    zero_ratio = sum(1 for v in a_data if v < 10) / len(a_data)
-                    if zero_ratio > 0.3:  # More than 30% alpha near zero
-                        a = PILImage.new('L', pil_img.size, 255)
-                        pil_img = PILImage.merge('RGBA', (r, g, b, a))
-                        print(f"  [Migoto] Fixed alpha ({zero_ratio:.0%} was zero): {os.path.basename(filepath)}")
-                elif pil_img.mode == 'RGB':
-                    pil_img = pil_img.convert('RGBA')
-                pil_img.save(png_path)
-            img = bpy.data.images.load(png_path)
-            img.name = name
+            img = bpy.data.images.load(filepath)
+            img = _finish(img)
             img.colorspace_settings.name = 'sRGB' if is_diffuse else 'Non-Color'
+            if img.size[0] == 0 or img.size[1] == 0:
+                bpy.data.images.remove(img)
+                raise Exception('Empty image')
             return img
         except Exception as e:
-            print(f"  [Migoto] BC7 conversion failed: {os.path.basename(filepath)}: {e}")
+            print(f"  [Migoto] Blender DDS load failed: {os.path.basename(filepath)}: {e}")
 
-    # For other DDS formats: try Blender's native DDS loader
+    # Fallback: convert DDS to PNG via Pillow (fixes BC7 zero-alpha textures)
     try:
-        img = bpy.data.images.load(filepath)
-        img.name = name
+        dds_fmt = check_dds_format(filepath)
+        tag = '_bc7' if dds_fmt in (98, 99, 95, 83, 84) else '_fb'
+        png_path = dds_to_png(filepath, tag=tag)
+        img = bpy.data.images.load(png_path)
+        img = _finish(img)
         img.colorspace_settings.name = 'sRGB' if is_diffuse else 'Non-Color'
-        if img.size[0] == 0 or img.size[1] == 0:
-            bpy.data.images.remove(img)
-            raise Exception('Empty image')
         return img
     except Exception as e:
-        print(f"  [Migoto] Blender DDS load failed: {os.path.basename(filepath)}: {e}")
-
-    # Fallback: convert DDS to PNG via Pillow
-    try:
-        from PIL import Image as PILImage
-        import tempfile
-        temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
-        os.makedirs(temp_dir, exist_ok=True)
-        png_name = os.path.splitext(os.path.basename(filepath))[0] + '.png'
-        png_path = os.path.join(temp_dir, png_name)
-        if not os.path.exists(png_path):
-            PILImage.open(filepath).save(png_path)
-        img = bpy.data.images.load(png_path)
-        img.name = name
-        return img
-    except Exception:
+        print(f"  [Migoto] DDS conversion failed: {os.path.basename(filepath)}: {e}")
         return None
 
 
@@ -1815,7 +3483,8 @@ def make_material(name, diffuse=None, alpha=False, tex_assignments=None):
 
     # If we have full texture assignments, use them
     if tex_assignments:
-        assign_textures_to_material(mat, tex_assignments, name_prefix=name)
+        assign_textures_to_material(mat, tex_assignments, name_prefix=name,
+                                    link_alpha=alpha)
         return mat
 
     # Fallback: always create texture node and connect, only load image if file exists
@@ -1823,10 +3492,13 @@ def make_material(name, diffuse=None, alpha=False, tex_assignments=None):
     t.location = (-300, 0)
     links.new(t.outputs['Color'], bsdf.inputs['Base Color'])
     if diffuse:
-        img = load_dds(diffuse, f"{name}_Diffuse")
+        # Only hair cut-outs need the alpha channel, and only when the texture
+        # really has alpha data (a zero-alpha BC7 would make the mesh vanish).
+        use_alpha = bool(alpha) and _alpha_usable(diffuse)
+        img = load_dds(diffuse, f"{name}_Diffuse", use_alpha=use_alpha)
         if img:
             t.image = img
-            if alpha:
+            if use_alpha:
                 links.new(t.outputs['Alpha'], bsdf.inputs['Alpha'])
                 mat.blend_method = 'CLIP'
 
@@ -1909,11 +3581,28 @@ def build_object(name, all_positions, all_uvs, triangles, material, collection, 
             vg = obj.vertex_groups.new(name=f'Bone_{bone_idx}')
             bone_groups[bone_idx] = vg
 
-        # Assign weights
+        # Assign weights. Game engines normalise differently per game
+        # (Wuwa stores 8 raw uint8 weights that do not always sum to 255,
+        # some parts are rigid), so normalise here: a vertex whose weights do
+        # not reach 1.0 would otherwise get "diluted" weights that smear the
+        # deformation across parts.
+        unnormalised = 0
         for vi, vw in enumerate(vert_blend):
+            total = 0.0
+            for bone_idx, weight in vw:
+                if weight > 0.001:
+                    total += weight
+            if total <= 0.0:
+                continue
+            scale = 1.0 / total
+            if abs(total - 1.0) > 0.02:
+                unnormalised += 1
             for bone_idx, weight in vw:
                 if bone_idx in bone_groups and weight > 0.001:
-                    bone_groups[bone_idx].add([vi], weight, 'REPLACE')
+                    bone_groups[bone_idx].add([vi], weight * scale, 'REPLACE')
+        if unnormalised:
+            print(f"  [Migoto] Weights: normalised {unnormalised} vertices "
+                  f"(weights did not sum to 1.0)")
 
     if material:
         obj.data.materials.append(material)
@@ -1973,7 +3662,8 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
     rot_z: bpy.props.FloatProperty(name="Z 旋转 / Rotate Z", default=0, min=-360, max=360, step=10, subtype='ANGLE', unit='ROTATION')
     split_parts: BoolProperty(name="分离部件 / Split Into Parts", default=True)
     load_textures: BoolProperty(name="加载贴图 / Load Textures", default=True)
-    load_special_textures: BoolProperty(name="启用特殊贴图 / Enable Special Textures", default=False, description="导入LightMap、Normal、FX等特殊贴图(Diffuse始终加载)")
+    load_special_textures: BoolProperty(name="启用特殊贴图 / Enable Special Textures", default=True,
+                                        description="自动挂载LightMap、NormalMap、MaterialMask、FX等贴图(按功能分类识别)")
     import_scale: bpy.props.FloatProperty(
         name="缩放比例 / Scale",
         description="导入模型的缩放比例,游戏模型单位与Blender不同时调整 / Scale factor for imported model",
@@ -2166,7 +3856,7 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
             print(f"  [Migoto] Game format: {game_fmt}")
 
         # Load mesh data per IB
-        mesh_data = load_mesh_data(resolved, draw_calls, mirror_x=self.mirror_x, mirror_y=self.mirror_y, mirror_z=self.mirror_z, rot_x=self.rot_x, rot_y=self.rot_y, rot_z=self.rot_z, uv_format=self.uv_format, game_format=game_fmt, scale=1.0)
+        mesh_data = load_mesh_data(resolved, draw_calls, mirror_x=self.mirror_x, mirror_y=self.mirror_y, mirror_z=self.mirror_z, rot_x=self.rot_x, rot_y=self.rot_y, rot_z=self.rot_z, uv_format=self.uv_format, game_format=game_fmt, scale=1.0, ini_path=ini_path)
 
         # --- Auto-scale & effective scale ---
         # Game-specific default scales (game engine coordinate units -> Blender meters)
@@ -2209,120 +3899,82 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
 
         print(f"  [Migoto] Mesh data loaded: {len(mesh_data)} IBs")
 
-        # Build component texture map from INI
-        comp_textures = build_component_texture_map(ini_path, ini_dir, resolved)
-        if comp_textures:
-            print(f"  [Migoto] Component texture map: {len(comp_textures)} components")
-            for comp, texs in sorted(comp_textures.items()):
-                print(f"    Component {comp}: {len(texs)} textures")
+        # ---- Texture discovery (INI-driven, whole-mod scope) ----
+        # Handles: INI in resources/ + textures in ../textures, mesh INI with
+        # textures in a sibling img.ini, "..\toggles\*.dds" style paths,
+        # nested texture folders and Component-N naming.
+        catalog = build_texture_catalog(ini_path, mod_root=detect_mod_root(ini_dir))
+        mod_root = catalog['mod_root']
+        print(f"  [Migoto] Texture catalog: {len(catalog['resources'])} INI texture refs, "
+              f"{len(catalog['list'])} listable, root={mod_root}")
+        if catalog['ini_files']:
+            print(f"    INIs checked: {', '.join(os.path.basename(p) for p in catalog['ini_files'])}")
+        missing = [r for r in catalog['resources'] if not r['path']]
+        if missing:
+            print(f"    Missing files referenced by INI: {len(missing)}")
+            for r in missing[:5]:
+                print(f"      {r['resource']} -> {r['filename']}")
+        if catalog['components']:
+            print(f"    Component textures: {sorted(catalog['components'].keys())}")
+        if catalog['type_counts']:
+            summary = ', '.join(f'{t}={n}' for t, n in
+                                sorted(catalog['type_counts'].items(), key=lambda kv: -kv[1]))
+            print(f"    Texture types: {summary}")
 
-        # Build section -> texture mapping using component numbers
-        import re as _re
-        section_textures = {}  # section_name -> texture_path
-        for dc in draw_calls:
-            sec = dc.get('section', '')
-            if sec in section_textures:
-                continue
-            # Extract component number from section name
-            match = _re.search(r'Component(\\d+)', sec)
-            if match:
-                comp_num = int(match.group(1))
-                texs = comp_textures.get(comp_num, [])
-                if texs:
-                    section_textures[sec] = texs[0]  # Use first texture as default
-                    # Store all textures for this section (for variant switching)
-                    dc['_all_textures'] = texs
+        # Section -> textures, using the functional type of every candidate.
+        # Types: explicit INI slots > Component-N pool > override hash > name.
+        section_tex_map = build_section_texture_map(
+            draw_calls, catalog, include_special=self.load_special_textures)
+        section_textures = {sec: tmap['diffuse']
+                            for sec, tmap in section_tex_map.items() if tmap.get('diffuse')}
 
-        # Fallback: use ib_textures if no component mapping found
+        # Single-mesh mods: one draw call and no usable INI mapping at all.
+        # The mod ships exactly one model and one texture set, so use the first
+        # referenced texture instead of leaving the model untextured.
+        if len(draw_calls) == 1 and not section_textures and catalog['paths']:
+            sec = draw_calls[0].get('section', '')
+            diffuse_candidates = [t['path'] for t in catalog['list']
+                                  if t.get('type') in ('diffuse', 'unknown')]
+            first = diffuse_candidates[0] if diffuse_candidates else catalog['paths'][0]
+            section_textures[sec] = first
+            section_tex_map.setdefault(sec, {})['diffuse'] = first
+            print(f"  [Migoto] Single draw call, using first texture: "
+                  f"{os.path.basename(first)}")
+        if section_tex_map:
+            type_totals = {}
+            for tmap in section_tex_map.values():
+                for tex_type in tmap:
+                    type_totals[tex_type] = type_totals.get(tex_type, 0) + 1
+            print(f"  [Migoto] Auto texture slots: " +
+                  ', '.join(f'{k}={v}' for k, v in sorted(type_totals.items())))
+
+        # Per-IB fallback
         ib_textures = {}
         for dc in draw_calls:
             ib = dc.get('ib_resource')
             if not ib or ib in ib_textures:
                 continue
-            # Find diffuse texture by resource name (works for all game formats)
-            texs = dc.get('textures', {})
-            tex_ref = None
-            for slot_key, res_name in texs.items():
-                if not res_name: continue
-                res_lower = res_name.lower()
-                if ('diffuse' in res_lower and 'normal' not in res_lower and
-                    'lightmap' not in res_lower and 'light' not in res_lower):
-                    tex_ref = res_name
-                    break
-            # Fallback: try slot priority
-            if not tex_ref:
-                for key in ['ps-t1', 'ps-t0', 'diffuse', 'this']:
-                    if texs.get(key):
-                        candidate = texs[key]
-                        cl = candidate.lower()
-                        if 'normal' in cl or 'lightmap' in cl or 'light' in cl:
-                            continue
-                        tex_ref = candidate
-                        break
-            if tex_ref and _resolve_lookup(resolved, tex_ref):
-                ib_textures[ib] = _resolve_lookup(resolved, tex_ref)['path']
-            else:
-                ib_textures[ib] = None
-
-        if not section_textures and all(v is None for v in ib_textures.values()):
-            print(f"  [Migoto] No texture refs found, scanning...")
-            tex_files = {}
-            for sdir in search_dirs:
-                for root, dirs, files in os.walk(sdir):
-                    depth = root.replace(sdir, '').count(os.sep)
-                    if depth > 2:
-                        dirs.clear()
-                        continue
-                    for f in files:
-                        if f.lower().endswith(('.dds', '.png', '.jpg')):
-                            fp = os.path.join(root, f)
-                            rel = os.path.relpath(fp, sdir).replace('\\', '/').lower()
-                            tex_files[rel] = fp
-
-            for ib in ib_textures:
-                ib_lower = ib.lower()
-                best = None
-                for rel, fp in tex_files.items():
-                    rel_lower = rel.lower()
-                    if any(skip in rel_lower for skip in ['normal', 'lightmap', 'materialmap', 'fx', 'wengine', 'toggle', 'menu', 'slot']):
-                        continue
-                    best = fp
-                    break
-                ib_textures[ib] = best
-                if best:
-                    print(f"  [Migoto] {ib} -> auto: {os.path.basename(best)}")
-
-        # Use INI directory (not parent dirs) for texture scanning
-        mod_root = ini_dir
+            tex = section_textures.get(dc.get('section', ''))
+            if not tex:
+                tex = find_best_texture(ib, catalog['paths'])
+            ib_textures[ib] = tex
 
         # Create collection
         mod_name = safe_name(os.path.splitext(os.path.basename(ini_path))[0])
         coll = bpy.data.collections.new(mod_name)
         coll['migoto_ini_dir'] = mod_root
+        coll['migoto_ini_path'] = ini_path
 
-        # Scan and store texture file list on collection
-        tex_files = []
-        for f in os.listdir(mod_root):
-            fp = os.path.join(mod_root, f)
-            if os.path.isfile(fp) and f.lower().endswith(('.dds', '.png', '.jpg')):
-                tex_files.append(fp)
-        for entry in os.listdir(mod_root):
-            sub = os.path.join(mod_root, entry)
-            if not os.path.isdir(sub) or entry.lower() in ('meshes', 'hlsl'):
-                continue
-            for f in os.listdir(sub):
-                fp = os.path.join(sub, f)
-                if os.path.isfile(fp) and f.lower().endswith(('.dds', '.png', '.jpg')):
-                    tex_files.append(fp)
-        # Store texture file list on collection for per-MOD switching
-        coll['migoto_tex_files'] = '\n'.join(tex_files)
+        # Store the clean texture list on the collection for the UI panels
+        coll['migoto_tex_files'] = '\n'.join(catalog['paths'])
 
         context.scene.collection.children.link(coll)
 
         # Build texture assignment map from INI (all texture types)
         tex_assign_map = {}
         if self.load_special_textures:
-            tex_assign_map = build_texture_assignment_map(ini_path, ini_dir, resources, resolved, draw_calls)
+            tex_assign_map = build_texture_assignment_map(ini_path, ini_dir, resources, resolved,
+                                                          draw_calls, catalog=catalog)
             if tex_assign_map:
                 total_types = sum(len(v) for v in tex_assign_map.values())
                 print(f"  [Migoto] Special textures enabled: {total_types} textures across {len(tex_assign_map)} sections")
@@ -2335,7 +3987,6 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
             sec = dc.get('section', '')
             if sec in materials:
                 continue
-            # Use section texture (from component mapping) or ib texture fallback
             tex_path = section_textures.get(sec)
             if not tex_path:
                 ib = dc.get('ib_resource', '')
@@ -2343,16 +3994,27 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
             mat_name = f"{mod_name}_{safe_name(sec)}"
             is_hair = 'hair' in sec.lower()
 
-            # Use full texture assignments if special textures enabled
-            tex_assign = tex_assign_map.get(sec, {})
-            if tex_assign:
-                materials[sec] = make_material(mat_name, tex_assignments=tex_assign)
+            # Merge: auto-classified slots first, explicit INI slot refs win
+            tex_assign = dict(section_tex_map.get(sec, {}))
+            for tex_type, fp in tex_assign_map.get(sec, {}).items():
+                tex_assign.setdefault(tex_type, fp)
+            if not tex_assign.get('diffuse') and tex_path:
+                tex_assign['diffuse'] = tex_path
+            if not tex_assign.get('diffuse'):
+                tex_assign.pop('diffuse', None)
+
+            if tex_assign and (len(tex_assign) > 1 or 'diffuse' not in tex_assign):
+                materials[sec] = make_material(mat_name, tex_assignments=tex_assign,
+                                               alpha=is_hair)
                 types_str = ', '.join(f"{k}:{os.path.basename(v)}" for k, v in tex_assign.items())
                 print(f"  [Migoto] Material {mat_name} -> {types_str}")
+            elif tex_assign:
+                materials[sec] = make_material(mat_name, diffuse=tex_assign.get('diffuse'),
+                                               alpha=is_hair)
+                print(f"  [Migoto] Material {mat_name} -> "
+                      f"{os.path.basename(tex_assign.get('diffuse') or '')}")
             else:
-                materials[sec] = make_material(mat_name, diffuse=tex_path, alpha=is_hair)
-                if tex_path:
-                    print(f"  [Migoto] Material {mat_name} -> {os.path.basename(tex_path)}")
+                materials[sec] = make_material(mat_name, alpha=is_hair)
 
         # Store texture assignments on collection for UI panel access
         coll['migoto_tex_assign'] = str(tex_assign_map) if tex_assign_map else '{}'
@@ -2398,6 +4060,16 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                                         blend_weights=md.get('blend_weights'))
                 if cnt > 0:
                     obj_count += 1
+                    # Remember the INI slots so "Auto Fill Textures" can
+                    # rebuild the whole material, not just the base colour.
+                    obj['migoto_section'] = dc.get('section', '')
+                    dc_tex = section_textures.get(dc.get('section')) or \
+                        ib_textures.get(dc.get('ib_resource')) or ''
+                    if dc_tex:
+                        obj['migoto_default_tex'] = dc_tex
+                    full_assign = dict(section_tex_map.get(dc.get('section'), {}))
+                    if full_assign:
+                        obj['migoto_tex_assign'] = str(full_assign)
                     # Tag with variant condition
                     cond = dc.get('condition')
                     if cond:
@@ -2439,6 +4111,12 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                                             blend_weights=md.get('blend_weights') if md else None)
                     if cnt > 0:
                         obj_count += 1
+                        first_sec = draws[0].get('section', '') if draws else ''
+                        obj['migoto_section'] = first_sec
+                        obj['migoto_default_tex'] = ib_textures.get(ib) or ''
+                        merged_assign = dict(section_tex_map.get(first_sec, {}))
+                        if merged_assign:
+                            obj['migoto_tex_assign'] = str(merged_assign)
 
         wm.progress_end()
 
@@ -2478,12 +4156,36 @@ class MIGOTO_PG_texture_item(bpy.types.PropertyGroup):
     filepath: bpy.props.StringProperty(name="Path")
     category: bpy.props.StringProperty(name="Category")
     preview_icon: bpy.props.IntProperty(name="Preview Icon", default=0)
+    tex_type: bpy.props.StringProperty(name="Texture Type", default='unknown')
+    type_label: bpy.props.StringProperty(name="Type Label", default='未分类')
+    type_short: bpy.props.StringProperty(name="Type Short", default='?')
+    type_source: bpy.props.StringProperty(name="Type Source", default='')
+
+
+TEXTURE_TYPE_FILTER_ITEMS = [
+    ('all', '全部 / All', 'Show every texture'),
+    ('diffuse', '基础 / Diffuse', 'Base colour maps'),
+    ('normal', '法线 / Normal', 'Normal maps'),
+    ('lightmap', '光照 / Light', 'Light maps'),
+    ('materialmap', '材质 / Mask', 'Material and channel masks'),
+    ('fx', '特效 / FX', 'Emissive and effect maps'),
+    ('alpha', '透明 / Alpha', 'Alpha and opacity masks'),
+    ('outline', '描边 / Outline', 'Outline maps'),
+    ('shadow', '阴影 / AO', 'Ambient occlusion'),
+    ('unknown', '未分类', 'Not classified'),
+]
 
 
 class MIGOTO_PG_texture_state(bpy.types.PropertyGroup):
     """贴图浏览器状态"""
     active_index: bpy.props.IntProperty(name="Active Texture", default=0)
     expanded_mod: bpy.props.StringProperty(name="Expanded MOD", default='')
+    type_filter: bpy.props.EnumProperty(
+        name="类型",
+        description="按功能过滤贴图列表 / Filter textures by function",
+        items=TEXTURE_TYPE_FILTER_ITEMS,
+        default='all',
+    )
 
 
 class MIGOTO_PG_game_toggle(bpy.types.PropertyGroup):
@@ -2513,12 +4215,14 @@ class MIGOTO_OT_load_textures(bpy.types.Operator):
         # Find mod directory from selected object's collection
         mod_dir = None
         mod_name = None
+        ini_path = None
         obj = context.active_object
         if obj:
             for coll in obj.users_collection:
                 if 'migoto_ini_dir' in coll:
                     mod_dir = coll['migoto_ini_dir']
                     mod_name = coll.name
+                    ini_path = coll.get('migoto_ini_path') or None
                     break
 
         if not mod_dir:
@@ -2526,6 +4230,7 @@ class MIGOTO_OT_load_textures(bpy.types.Operator):
                 if 'migoto_ini_dir' in coll:
                     mod_dir = coll['migoto_ini_dir']
                     mod_name = coll.name
+                    ini_path = coll.get('migoto_ini_path') or None
                     break
 
         if not mod_dir or not os.path.isdir(mod_dir):
@@ -2547,55 +4252,60 @@ class MIGOTO_OT_load_textures(bpy.types.Operator):
         _preview_collections['default'] = bpy.utils.previews.new()
         pcoll = _preview_collections['default']
 
-        # Scan mod directory
-        tex_files = []
-        for f in os.listdir(mod_dir):
-            fp = os.path.join(mod_dir, f)
-            if os.path.isfile(fp) and f.lower().endswith(('.dds', '.png', '.jpg')):
-                tex_files.append((fp, 'root'))
-        for entry in os.listdir(mod_dir):
-            sub = os.path.join(mod_dir, entry)
-            if not os.path.isdir(sub) or entry.lower() in ('meshes', 'hlsl'):
-                continue
-            for f in os.listdir(sub):
-                fp = os.path.join(sub, f)
-                if os.path.isfile(fp) and f.lower().endswith(('.dds', '.png', '.jpg')):
-                    tex_files.append((fp, entry))
+        # Rebuild the same INI-driven catalog used at import time:
+        # whole-mod texture set, menu/UI art filtered out, types classified.
+        tex_entries = []
+        if ini_path and os.path.isfile(ini_path):
+            catalog = build_texture_catalog(ini_path, mod_root=mod_dir)
+            tex_entries = catalog['list']
+        else:
+            # No INI recorded (older import): scan the mod folder
+            for root, dirs, files in os.walk(mod_dir):
+                depth = root.replace(mod_dir, '').count(os.sep)
+                dirs[:] = [d for d in dirs if d.lower() not in ('meshes', 'hlsl')]
+                if depth >= 3:
+                    dirs[:] = []
+                for f in sorted(files):
+                    if not f.lower().endswith('.dds'):
+                        continue
+                    fp = os.path.join(root, f)
+                    if is_gui_texture(fp):
+                        continue
+                    rel = os.path.relpath(os.path.dirname(fp), mod_dir)
+                    category = 'root' if rel == '.' else rel.replace('\\', '/')
+                    tex_type, source, _conf = classify_texture_ex(
+                        os.path.basename(fp), fp, (), probe=True)
+                    tex_entries.append({
+                        'path': fp, 'category': category, 'type': tex_type,
+                        'type_source': source,
+                        'type_label': _TEX_TYPE_LABELS.get(tex_type, tex_type),
+                        'type_short': _TEX_TYPE_SHORT.get(tex_type, '?'),
+                    })
 
         # Load previews
-        for fp, category in tex_files:
+        for entry in tex_entries:
+            fp = entry['path']
+            category = entry.get('category', 'root')
+            tex_type = entry.get('type', 'unknown')
             item = scene.migoto_textures.add()
             item.name = os.path.splitext(os.path.basename(fp))[0]
             item.filepath = fp
             item.category = category
+            item.tex_type = tex_type
+            item.type_label = entry.get('type_label') or _TEX_TYPE_LABELS.get(tex_type, tex_type)
+            item.type_short = entry.get('type_short') or _TEX_TYPE_SHORT.get(tex_type, '?')
+            item.type_source = entry.get('type_source', '')
 
-            preview_loaded = False
+            # Icons must show colors even when the alpha channel is empty,
+            # so always build an opaque preview PNG instead of loading the
+            # raw DDS (whose alpha would leave the icon blank).
             try:
-                preview = pcoll.load(fp, fp, 'IMAGE')
+                png_path = preview_png(fp)
+                preview = pcoll.load(png_path, png_path, 'IMAGE')
                 item.preview_icon = preview.icon_id
-                preview_loaded = True
             except Exception:
-                pass
-
-            if not preview_loaded and fp.lower().endswith('.dds'):
                 try:
-                    from PIL import Image as PILImage
-                    import tempfile
-                    temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
-                    os.makedirs(temp_dir, exist_ok=True)
-                    png_name = os.path.splitext(os.path.basename(fp))[0] + '_preview_fix.png'
-                    png_path = os.path.join(temp_dir, png_name)
-                    if not os.path.exists(png_path):
-                        pil_img = PILImage.open(fp)
-                        if pil_img.mode == 'RGBA':
-                            r, g, b, a = pil_img.split()
-                            a_data = list(a.getdata())
-                            zero_ratio = sum(1 for v in a_data if v < 10) / len(a_data)
-                            if zero_ratio > 0.3:
-                                a = PILImage.new('L', pil_img.size, 255)
-                                pil_img = PILImage.merge('RGBA', (r, g, b, a))
-                        pil_img.save(png_path)
-                    preview = pcoll.load(fp, png_path, 'IMAGE')
+                    preview = pcoll.load(fp, fp, 'IMAGE')
                     item.preview_icon = preview.icon_id
                 except Exception:
                     item.preview_icon = 0
@@ -2622,26 +4332,12 @@ class MIGOTO_OT_apply_texture(bpy.types.Operator):
             self.report({'ERROR'}, '文件不存在')
             return {'CANCELLED'}
 
-        # For DDS, convert to temp PNG
-        if fp.lower().endswith('.dds'):
-            try:
-                from PIL import Image as PILImage
-                import tempfile
-                temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex'); os.makedirs(temp_dir, exist_ok=True)
-                png_name = os.path.splitext(os.path.basename(fp))[0] + '.png'
-                png_path = os.path.join(temp_dir, png_name)
-                PILImage.open(fp).save(png_path)
-                fp = png_path
-            except Exception:
-                pass
-
-        # Load image
-        img_name = os.path.basename(fp)
-        if img_name in bpy.data.images:
-            img = bpy.data.images[img_name]
-        else:
-            img = bpy.data.images.load(fp)
-            img.name = img_name
+        # Load natively (alpha off unless the file really has alpha data)
+        img_name = os.path.splitext(os.path.basename(fp))[0]
+        img = load_dds(fp, img_name, use_alpha=_alpha_usable(fp))
+        if not img:
+            self.report({'ERROR'}, f'无法加载贴图 / Cannot load: {os.path.basename(fp)}')
+            return {'CANCELLED'}
 
         # Find or create material
         mat = obj.active_material
@@ -2763,29 +4459,11 @@ class MIGOTO_OT_select_mod_texture(bpy.types.Operator):
             scene.migoto_tex_state = bpy.props.PointerProperty(type=MIGOTO_PG_texture_state)
         tex_state = scene.migoto_tex_state
 
-        # Load preview image
-        img_key = f'migoto_preview_{self.tex_name}'
+        # Load preview image (opaque PNG so empty alpha channels do not hide it)
+        img_key = f'migoto_preview2_{self.tex_name}'
         if img_key not in bpy.data.images and os.path.exists(self.filepath):
             try:
-                fp = self.filepath
-                if fp.lower().endswith('.dds'):
-                    from PIL import Image as PILImage
-                    import tempfile
-                    temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
-                    os.makedirs(temp_dir, exist_ok=True)
-                    png_name = os.path.splitext(os.path.basename(fp))[0] + '_preview_fix.png'
-                    png_path = os.path.join(temp_dir, png_name)
-                    if not os.path.exists(png_path):
-                        pil_img = PILImage.open(fp)
-                        if pil_img.mode == 'RGBA':
-                            r, g, b, a = pil_img.split()
-                            a_data = list(a.getdata())
-                            zero_ratio = sum(1 for v in a_data if v < 10) / len(a_data)
-                            if zero_ratio > 0.3:
-                                a = PILImage.new('L', pil_img.size, 255)
-                                pil_img = PILImage.merge('RGBA', (r, g, b, a))
-                        pil_img.save(png_path)
-                    fp = png_path
+                fp = preview_png(self.filepath)
                 img = bpy.data.images.load(fp)
                 img.name = img_key
                 img.alpha_mode = 'NONE'
@@ -2821,36 +4499,12 @@ class MIGOTO_OT_apply_mod_texture(bpy.types.Operator):
             self.report({'ERROR'}, '文件不存在')
             return {'CANCELLED'}
 
-        # For DDS, convert to temp PNG
-        if fp.lower().endswith('.dds'):
-            try:
-                from PIL import Image as PILImage
-                import tempfile
-                temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
-                os.makedirs(temp_dir, exist_ok=True)
-                png_name = os.path.splitext(os.path.basename(fp))[0] + '_preview_fix.png'
-                png_path = os.path.join(temp_dir, png_name)
-                if not os.path.exists(png_path):
-                    pil_img = PILImage.open(fp)
-                    if pil_img.mode == 'RGBA':
-                        r, g, b, a = pil_img.split()
-                        a_data = list(a.getdata())
-                        zero_ratio = sum(1 for v in a_data if v < 10) / len(a_data)
-                        if zero_ratio > 0.3:
-                            a = PILImage.new('L', pil_img.size, 255)
-                            pil_img = PILImage.merge('RGBA', (r, g, b, a))
-                    pil_img.save(png_path)
-                fp = png_path
-            except Exception:
-                pass
-
-        # Load image
-        img_name = os.path.basename(fp)
-        if img_name in bpy.data.images:
-            img = bpy.data.images[img_name]
-        else:
-            img = bpy.data.images.load(fp)
-            img.name = img_name
+        # Load natively (alpha off unless the file really has alpha data)
+        img_name = os.path.splitext(os.path.basename(fp))[0]
+        img = load_dds(fp, img_name, use_alpha=_alpha_usable(fp))
+        if not img:
+            self.report({'ERROR'}, f'无法加载贴图 / Cannot load: {os.path.basename(fp)}')
+            return {'CANCELLED'}
 
         # Find or create material
         mat = obj.active_material
@@ -3389,6 +5043,11 @@ class MIGOTO_UL_texture_list(bpy.types.UIList):
         if item.preview_icon:
             row.label(text='', icon_value=item.preview_icon)
 
+        # Function tag ([LIGHT], [NORM], [MASK] ...)
+        short = getattr(item, 'type_short', '') or ''
+        if short and short != '?':
+            row.label(text=f'[{short}]')
+
         # Category tag (short)
         cat = item.category or ''
         if cat and cat != 'root':
@@ -3403,15 +5062,22 @@ class MIGOTO_UL_texture_list(bpy.types.UIList):
         op.index = index
 
     def filter_items(self, context, data, propname):
-        """Support filtering by search string."""
+        """Filter by the search string and by texture function."""
         items = getattr(data, propname)
         flags = [self.bitflag_filter_item] * len(items)
-        # If there's a filter name, filter by it
-        if self.filter_name:
-            flt = self.filter_name.lower()
-            for i, item in enumerate(items):
-                if flt not in item.name.lower() and flt not in (item.category or '').lower():
-                    flags[i] &= ~self.bitflag_filter_item
+        type_filter = 'all'
+        scene = getattr(context, 'scene', None)
+        state = getattr(scene, 'migoto_tex_state', None) if scene else None
+        if state is not None:
+            type_filter = getattr(state, 'type_filter', 'all') or 'all'
+        flt = (self.filter_name or '').lower()
+        for i, item in enumerate(items):
+            if type_filter != 'all' and getattr(item, 'tex_type', '') != type_filter:
+                flags[i] &= ~self.bitflag_filter_item
+                continue
+            if flt and flt not in item.name.lower() and flt not in (item.category or '').lower() \
+                    and flt not in (getattr(item, 'tex_type', '') or '').lower():
+                flags[i] &= ~self.bitflag_filter_item
         return flags, []
 
 
@@ -3585,39 +5251,37 @@ class MIGOTO_PT_panel(bpy.types.Panel):
                 scene.migoto_tex_state = bpy.props.PointerProperty(type=MIGOTO_PG_texture_state)
             tex_state = scene.migoto_tex_state
 
+            # Texture type summary + filter
+            counts = {}
+            for it in scene.migoto_textures:
+                t = getattr(it, 'tex_type', 'unknown') or 'unknown'
+                counts[t] = counts.get(t, 0) + 1
+            summary = '  '.join(
+                f'{_TEX_TYPE_SHORT.get(t, t)}:{n}'
+                for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+            row = box.row()
+            row.label(text=summary, icon='FILTER')
+            box.prop(tex_state, 'type_filter', text='类型 / Type')
+
             # Large preview of selected texture
             if 0 <= tex_state.active_index < len(scene.migoto_textures):
                 active_item = scene.migoto_textures[tex_state.active_index]
                 preview_box = box.box()
-                preview_box.label(text=f'预览: {active_item.name}', icon='IMAGE_DATA')
+                type_label = getattr(active_item, 'type_label', '') or ''
+                preview_box.label(
+                    text=f'预览: {active_item.name}  [{type_label}]', icon='IMAGE_DATA')
+                if getattr(active_item, 'type_source', ''):
+                    preview_box.label(text=f'判定依据 / evidence: {active_item.type_source}')
 
                 preview_img = None
-                img_key = f'migoto_preview_{active_item.name}'
+                img_key = f'migoto_preview2_{active_item.name}'
                 if img_key in bpy.data.images:
                     preview_img = bpy.data.images[img_key]
                 elif os.path.exists(active_item.filepath):
                     try:
-                        fp = active_item.filepath
-                        if fp.lower().endswith('.dds'):
-                            from PIL import Image as PILImage
-                            import tempfile
-                            temp_dir = os.path.join(tempfile.gettempdir(), 'migoto_tex')
-                            os.makedirs(temp_dir, exist_ok=True)
-                            png_name = os.path.splitext(os.path.basename(fp))[0] + '_preview_fix.png'
-                            png_path = os.path.join(temp_dir, png_name)
-                            if not os.path.exists(png_path):
-                                pil_img = PILImage.open(fp)
-                                if pil_img.mode == 'RGBA':
-                                    r, g, b, a = pil_img.split()
-                                    a_data = list(a.getdata())
-                                    zero_ratio = sum(1 for v in a_data if v < 10) / len(a_data)
-                                    if zero_ratio > 0.3:
-                                        a = PILImage.new('L', pil_img.size, 255)
-                                        pil_img = PILImage.merge('RGBA', (r, g, b, a))
-                                elif pil_img.mode == 'RGB':
-                                    pil_img = pil_img.convert('RGBA')
-                                pil_img.save(png_path)
-                            fp = png_path
+                        # Opaque PNG preview: colors stay visible even when the
+                        # texture's alpha channel is empty (like the UV editor)
+                        fp = preview_png(active_item.filepath)
                         preview_img = bpy.data.images.load(fp)
                         preview_img.name = img_key
                         preview_img.alpha_mode = 'NONE'
@@ -4088,95 +5752,79 @@ class MIGOTO_OT_auto_fill_textures(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        # Find the mod's INI and texture assignments
-        mod_dir = None
-        for coll in bpy.data.collections:
-            if 'migoto_ini_dir' in coll:
-                mod_dir = coll['migoto_ini_dir']
-                break
+        # Every object remembers the INI section it came from, so the catalog
+        # of its own collection is enough to re-resolve the right texture.
+        catalogs = {}
 
-        if not mod_dir:
-            self.report({'ERROR'}, '未找到模型目录')
-            return {'CANCELLED'}
-
-        # Find INI file
-        ini_path = None
-        for root, dirs, files in os.walk(mod_dir):
-            for f in files:
-                if f.lower().endswith('.ini'):
-                    ini_path = os.path.join(root, f)
-                    break
-            if ini_path:
-                break
-
-        if not ini_path:
-            self.report({'ERROR'}, '未找到INI文件')
-            return {'CANCELLED'}
-
-        # Parse texture assignments from INI
-        from collections import defaultdict
-        tex_resources = {}  # resource_name -> filename
-        current = None
-        with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
-            for line in f:
-                s = line.strip()
-                if s.startswith('[') and s.endswith(']'):
-                    current = s[1:-1]
+        def catalog_for(obj):
+            for coll in obj.users_collection:
+                if 'migoto_ini_dir' not in coll:
                     continue
-                if not current or '=' not in s:
-                    continue
-                key, val = s.split('=', 1)
-                key, val = key.strip(), val.strip()
-                if current.startswith('Resource') and key == 'filename':
-                    tex_resources[current] = val
+                key = coll.name
+                if key not in catalogs:
+                    ini = coll.get('migoto_ini_path')
+                    if ini and os.path.isfile(ini):
+                        catalogs[key] = build_texture_catalog(ini, mod_root=coll['migoto_ini_dir'])
+                    else:
+                        catalogs[key] = None
+                return catalogs[key]
+            return None
 
-        # Find texture files
         applied = 0
-        for obj in context.selected_objects:
+        for obj in list(context.selected_objects):
             if obj.type != 'MESH' or not obj.active_material:
                 continue
             mat = obj.active_material
             if not mat.use_nodes:
                 continue
 
-            # Try to find matching textures from INI resources
-            obj_name_lower = obj.name.lower()
-            for rname, fname in tex_resources.items():
-                fl = fname.lower()
-                if not any(ext in fl for ext in ['.dds', '.png', '.jpg']):
-                    continue
+            catalog = catalog_for(obj)
+            if not catalog:
+                continue
 
-                # Try to match by name similarity
-                tex_type = classify_texture(fname)
-                if tex_type == 'unknown':
-                    continue
+            # Already textured? Skip.
+            has_image = any(n.type == 'TEX_IMAGE' and n.image for n in mat.node_tree.nodes)
+            if has_image:
+                continue
 
-                # Check if this texture already exists in material
-                already_exists = False
-                for n in mat.node_tree.nodes:
-                    if n.type == 'TEX_IMAGE' and n.label and tex_type in n.label:
-                        already_exists = True
+            section = obj.get('migoto_section', '')
+            fp = obj.get('migoto_default_tex', '')
+
+            # Preferred: rebuild the whole material from the slot map the
+            # importer stored on the object (diffuse + normal + light + ...)
+            stored = obj.get('migoto_tex_assign', '')
+            tex_assign = None
+            if stored:
+                try:
+                    import ast
+                    parsed = ast.literal_eval(stored)
+                    if isinstance(parsed, dict) and parsed:
+                        tex_assign = {k: v for k, v in parsed.items()
+                                      if isinstance(v, str) and os.path.exists(v)}
+                except Exception:
+                    tex_assign = None
+            if tex_assign:
+                assign_textures_to_material(mat, tex_assign, name_prefix=mat.name,
+                                            link_alpha='hair' in section.lower())
+                applied += 1
+                continue
+
+            if not fp or not os.path.exists(fp):
+                dc = {'section': section, 'textures': {}}
+                # Section may itself be a texture resource ("TextureOverrideX" ->
+                # "ResourceX"): feed that as an explicit reference.
+                for rec in catalog['resources']:
+                    if rec['resource'].lower() == section.lower().replace('textureoverride', 'resource'):
+                        dc['textures']['this'] = rec['resource']
                         break
-                if already_exists:
-                    continue
+                fp = choose_section_texture(dc, catalog)
+            if not fp:
+                fp = find_best_texture(obj.name or section, catalog['paths'])
+            if not fp:
+                continue
 
-                # Try to find the file
-                fp = os.path.join(mod_dir, fname)
-                if not os.path.exists(fp):
-                    # Try subdirectories
-                    for root, dirs, files in os.walk(mod_dir):
-                        for f in files:
-                            if f == os.path.basename(fname):
-                                fp = os.path.join(root, f)
-                                break
-                        if os.path.exists(fp):
-                            break
-
-                if os.path.exists(fp):
-                    # Apply this texture
-                    tex_assign = {tex_type: fp}
-                    assign_textures_to_material(mat, tex_assign, name_prefix=mat.name)
-                    applied += 1
+            assign_textures_to_material(mat, {'diffuse': fp}, name_prefix=mat.name)
+            applied += 1
 
         self.report({'INFO'}, f'已应用 {applied} 张贴图 / Applied {applied} textures')
         return {'FINISHED'}
@@ -4216,6 +5864,8 @@ class MIGOTO_OT_show_vertex_weight(bpy.types.Operator):
     def execute(self, context):
         obj = context.active_object
         if not obj or obj.type != 'MESH':
+            obj = next((o for o in context.selected_objects if o.type == 'MESH'), None)
+        if not obj:
             self.report({'ERROR'}, '请先选中网格对象')
             return {'CANCELLED'}
 
@@ -4226,7 +5876,8 @@ class MIGOTO_OT_show_vertex_weight(bpy.types.Operator):
             return {'CANCELLED'}
         obj.vertex_groups.active_index = vg.index
 
-        # Enter weight paint mode to visualize weights
+        # Make the mesh active, then enter weight paint mode to visualize weights
+        bpy.context.view_layer.objects.active = obj
         bpy.ops.object.mode_set(mode='WEIGHT_PAINT')
 
         self.report({'INFO'}, f'显示权重: {self.group_name}')
@@ -4241,6 +5892,443 @@ class MIGOTO_OT_exit_weight_paint(bpy.types.Operator):
 
     def execute(self, context):
         bpy.ops.object.mode_set(mode='OBJECT')
+        return {'FINISHED'}
+
+
+# ============================================================
+# MMD skeleton helpers (PMX bone reading + click-to-bind)
+# ============================================================
+
+DEFAULT_MMD_SKELETON = r"E:\素材\MMD\mmd骨架\标准骨架pmx\标准骨架.pmx"
+
+def parse_pmx_bones(filepath):
+    """Read the bone section of a PMX 2.0/2.1 file.
+
+    Returns a list of dicts: name, name_en, pos (PMX units), parent, flags,
+    tail (('bone', index) or ('pos', vec3)), layer.
+    """
+    with open(filepath, 'rb') as f:
+        data = f.read()
+    if data[:4] != b'PMX ':
+        raise ValueError('Not a PMX file')
+
+    off = 4
+
+    def read(n):
+        nonlocal off
+        v = data[off:off + n]
+        if len(v) != n:
+            raise ValueError('Unexpected end of PMX file')
+        off += n
+        return v
+
+    def u8():
+        nonlocal off
+        v = data[off]
+        off += 1
+        return v
+
+    def i16():
+        nonlocal off
+        v = struct.unpack_from('<h', data, off)[0]
+        off += 2
+        return v
+
+    def i32():
+        nonlocal off
+        v = struct.unpack_from('<i', data, off)[0]
+        off += 4
+        return v
+
+    def f32():
+        nonlocal off
+        v = struct.unpack_from('<f', data, off)[0]
+        off += 4
+        return v
+
+    def vec(n):
+        return [f32() for _ in range(n)]
+
+    def index(size):
+        nonlocal off
+        if size == 1:
+            v = struct.unpack_from('<b', data, off)[0]
+            off += 1
+        elif size == 2:
+            v = struct.unpack_from('<h', data, off)[0]
+            off += 2
+        else:
+            v = struct.unpack_from('<i', data, off)[0]
+            off += 4
+        return v
+
+    def text():
+        nonlocal off
+        n = i32()
+        if n < 0 or n % 2 or off + n > len(data):
+            raise ValueError('Corrupt PMX text field')
+        raw = data[off:off + n]
+        off += n
+        return raw.decode('utf-16-le') if encoding == 0 else raw.decode('utf-8')
+
+    version = f32()
+    globals_count = u8()
+    globals_ = [u8() for _ in range(globals_count or 8)]
+    encoding, add_vec4, size_vertex, size_tex, size_mat, size_bone, size_morph, size_rigid = globals_[:8]
+
+    text(); text(); text(); text()  # model name / comments
+
+    # Vertices
+    vertex_count = i32()
+    for _ in range(vertex_count):
+        read(12 + 12 + 8 + add_vec4 * 16)
+        weight_type = u8()
+        if weight_type == 0:      # BDEF1
+            read(size_bone)
+        elif weight_type == 1:    # BDEF2
+            read(size_bone * 2 + 4)
+        elif weight_type == 2:    # BDEF4
+            read(size_bone * 4 + 16)
+        elif weight_type == 3:    # SDEF
+            read(size_bone * 2 + 4 + 36)
+        elif weight_type == 4:    # QDEF
+            read(size_bone * 4 + 16)
+        else:
+            raise ValueError(f'Unknown vertex weight type {weight_type}')
+        read(4)  # edge scale
+
+    # Surfaces
+    surface_count = i32()
+    read(surface_count * size_vertex)
+
+    # Textures
+    texture_count = i32()
+    for _ in range(texture_count):
+        text()
+
+    # Materials
+    material_count = i32()
+    for _ in range(material_count):
+        text(); text()
+        read(16 + 12 + 4 + 12 + 1 + 16 + 4)
+        index(size_tex)   # texture
+        index(size_tex)   # environment
+        u8()              # environment blend mode
+        toon_ref = u8()
+        if toon_ref == 0:
+            index(size_tex)
+        else:
+            u8()
+        text()            # memo
+        i32()             # surface count
+
+    # Bones
+    bone_count = i32()
+    bones = []
+    for _ in range(bone_count):
+        name = text()
+        name_en = text()
+        pos = vec(3)
+        parent = index(size_bone)
+        layer = i32()
+        flags = struct.unpack_from('<H', data, off)[0]
+        off += 2
+        if flags & 0x0001:
+            tail = ('bone', index(size_bone))
+        else:
+            tail = ('pos', vec(3))
+        if flags & 0x0100 or flags & 0x0200:   # inherit rotation / translation
+            index(size_bone)
+            f32()
+        if flags & 0x0400:                     # fixed axis
+            vec(3)
+        if flags & 0x0800:                     # local axis
+            vec(3); vec(3)
+        if flags & 0x2000:                     # external parent
+            i32()
+        if flags & 0x0020:                     # IK
+            index(size_bone)
+            i32()
+            f32()
+            link_count = i32()
+            for _ in range(link_count):
+                index(size_bone)
+                if u8():
+                    vec(3); vec(3)
+
+        bones.append({
+            'name': name,
+            'name_en': name_en,
+            'pos': pos,
+            'parent': parent,
+            'layer': layer,
+            'flags': flags,
+            'tail': tail,
+        })
+    return bones
+
+
+def _find_mmd_head_height(bones):
+    """Y of the head bone (or the tallest non-helper bone) in PMX units."""
+    for name in ('頭', 'head'):
+        for b in bones:
+            if b['name'] == name or b['name_en'].lower() == name:
+                return b['pos'][1]
+    heights = [b['pos'][1] for b in bones
+               if not any(k in b['name'] for k in ('両目', 'IK', 'ＩＫ', 'ダミー'))]
+    return max(heights) if heights else 20.0
+
+
+def build_armature_from_pmx(pmx_path, name='MMD标准骨架', scale=0.08,
+                            fit_obj=None, fit_objs=None):
+    """Create an armature from a PMX file (see build_armature_from_bones)."""
+    return build_armature_from_bones(parse_pmx_bones(pmx_path), name=name,
+                                     scale=scale, fit_obj=fit_obj,
+                                     fit_objs=fit_objs)
+
+
+def build_armature_from_bones(bones, name='MMD标准骨架', scale=0.08,
+                              fit_obj=None, fit_objs=None):
+    """Create an armature from a parsed bone list.
+
+    The skeleton is Y-up; if the target mesh is Z-up the bones are rotated into
+    Blender's Z-up. When fit objects are given the skeleton is scaled so its
+    head bone matches the model height and the feet sit on the model's base.
+    """
+    import mathutils
+
+    if not bones:
+        raise ValueError('Skeleton has no bones')
+
+    if fit_objs is None:
+        fit_objs = [fit_obj] if fit_obj is not None else []
+
+    head_h = _find_mmd_head_height(bones)
+    up_axis = 'Y'
+    mesh_min = None
+    mesh_max = None
+    if fit_objs:
+        mins = mathutils.Vector((1e9, 1e9, 1e9))
+        maxs = mathutils.Vector((-1e9, -1e9, -1e9))
+        for obj in fit_objs:
+            mw = obj.matrix_world
+            for c in obj.bound_box:
+                v = mw @ mathutils.Vector(c)
+                mins = mathutils.Vector((min(mins.x, v.x), min(mins.y, v.y), min(mins.z, v.z)))
+                maxs = mathutils.Vector((max(maxs.x, v.x), max(maxs.y, v.y), max(maxs.z, v.z)))
+        mesh_min, mesh_max = mins, maxs
+        dims = mesh_max - mesh_min
+        if dims.z > dims.y * 1.3:
+            up_axis = 'Z'
+            scale = dims.z / head_h
+        else:
+            up_axis = 'Y'
+            scale = dims.y / head_h
+
+    def convert(p):
+        x, y, z = p[0] * scale, p[1] * scale, p[2] * scale
+        if up_axis == 'Z':
+            # PMX Y-up -> Blender Z-up (rotate +90 deg around X)
+            return mathutils.Vector((x, -z, y))
+        return mathutils.Vector((x, y, z))
+
+    arm_data = bpy.data.armatures.new(name)
+    arm = bpy.data.objects.new(name, arm_data)
+    bpy.context.scene.collection.objects.link(arm)
+
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    arm.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    if bpy.context.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+    bpy.ops.object.mode_set(mode='EDIT')
+
+    created = {}
+    for i, b in enumerate(bones):
+        eb = arm_data.edit_bones.new(b['name'] or f'Bone_{i}')
+        head = convert(b['pos'])
+        tail_kind, tail_value = b['tail']
+        if tail_kind == 'bone':
+            if 0 <= tail_value < len(bones):
+                tail = convert(bones[tail_value]['pos'])
+            else:
+                tail = head + mathutils.Vector((0.0, 0.02 * max(scale, 1e-4), 0.0))
+        else:
+            tail = convert([b['pos'][j] + tail_value[j] for j in range(3)])
+        if (tail - head).length < 1e-6:
+            tail = head + mathutils.Vector((0.0, 0.02, 0.0))
+        eb.head = head
+        eb.tail = tail
+        eb.use_connect = False
+        created[i] = eb
+    for i, b in enumerate(bones):
+        if 0 <= b['parent'] < len(bones) and b['parent'] in created:
+            created[i].parent = created[b['parent']]
+
+    bpy.ops.object.mode_set(mode='OBJECT')
+    arm_data.display_type = 'STICK'
+
+    if fit_obj is not None and mesh_min is not None:
+        up_idx = 2 if up_axis == 'Z' else 1
+        # Align feet with the mesh base and centre in X
+        bone_ups = [arm.data.bones[b['name']].head_local[up_idx] for b in bones]
+        arm.location[up_idx] = mesh_min[up_idx] - min(bone_ups)
+        centre_x = (mesh_min.x + mesh_max.x) / 2
+        arm.location[0] = centre_x
+    return arm
+
+
+def _fit_objects_for_context(context):
+    """All meshes of the selected MOD (for scaling the skeleton to the model)."""
+    meshes = _selected_meshes(context)
+    if not meshes and context.active_object and context.active_object.type == 'MESH':
+        meshes = [context.active_object]
+    if not meshes:
+        return []
+    mod_cols = {c for o in meshes for c in o.users_collection
+                if 'migoto_ini_dir' in c}
+    return [o for o in bpy.data.objects
+            if o.type == 'MESH' and
+            (o in meshes or any(c in mod_cols for c in o.users_collection))]
+
+
+def _create_mmd_armature(context, bones, name='MMD标准骨架', fit=True):
+    fit_objs = _fit_objects_for_context(context) if fit else []
+    arm = build_armature_from_bones(bones, name=name,
+                                    fit_objs=fit_objs or None)
+    arm.show_in_front = True
+    return arm
+
+
+class MIGOTO_OT_load_skeleton_file(bpy.types.Operator):
+    """从 PMX 文件加载骨架(官方模型/自备骨架) / Load a skeleton from a PMX file"""
+    bl_idname = "migoto.load_skeleton_file"
+    bl_label = "📂 从PMX加载骨架 / Load Skeleton from PMX"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filepath: bpy.props.StringProperty(
+        name="PMX 骨架",
+        subtype='FILE_PATH',
+        default=DEFAULT_MMD_SKELETON,
+    )
+    fit_to_mesh: bpy.props.BoolProperty(
+        name="自动对齐到模型",
+        default=True,
+        description="按整个 MOD 的高度缩放骨架，并让脚底对齐模型底部",
+    )
+
+    def execute(self, context):
+        path = self.filepath or DEFAULT_MMD_SKELETON
+        if not os.path.isfile(path):
+            self.report({'ERROR'}, f'找不到骨架文件: {path}')
+            return {'CANCELLED'}
+        try:
+            bones = parse_pmx_bones(path)
+            arm = _create_mmd_armature(context, bones,
+                                       name='MMD标准骨架_' + os.path.splitext(os.path.basename(path))[0],
+                                       fit=self.fit_to_mesh)
+        except Exception as e:
+            self.report({'ERROR'}, f'骨架读取失败: {e}')
+            return {'CANCELLED'}
+        self.report({'INFO'}, f'已创建骨架 {arm.name}（{len(arm.data.bones)} 根骨骼）')
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+
+def _active_armature(context):
+    """The armature to read the active bone from (selected or active object)."""
+    cands = []
+    if context.active_object and context.active_object.type == 'ARMATURE':
+        cands.append(context.active_object)
+    cands.extend(o for o in context.selected_objects if o.type == 'ARMATURE')
+    cands.extend(o for o in bpy.data.objects if o.type == 'ARMATURE' and
+                 o.name.startswith('MMD'))
+    for arm in cands:
+        if arm.data.bones.active:
+            return arm
+    return cands[0] if cands else None
+
+
+def _selected_meshes(context):
+    meshes = [o for o in context.selected_objects if o.type == 'MESH']
+    if not meshes and context.active_object and context.active_object.type == 'MESH':
+        meshes = [context.active_object]
+    return meshes
+
+
+class MIGOTO_OT_bind_group_to_bone(bpy.types.Operator):
+    """把顶点组合并绑定到当前激活骨骼 / Merge a vertex group into the active bone"""
+    bl_idname = "migoto.bind_group_to_bone"
+    bl_label = "🔗 绑定到当前骨骼 / Bind Group to Active Bone"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    group_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        import json
+
+        arm = _active_armature(context)
+        if not arm:
+            self.report({'ERROR'}, '请先选中一个骨架（并选中一根骨骼）')
+            return {'CANCELLED'}
+        bone = arm.data.bones.active
+        if not bone:
+            self.report({'ERROR'}, '骨架里没有激活的骨骼（在姿态模式/编辑模式点一根骨骼）')
+            return {'CANCELLED'}
+        meshes = _selected_meshes(context)
+        if not meshes:
+            self.report({'ERROR'}, '请同时选中要绑定的网格对象')
+            return {'CANCELLED'}
+
+        merged = 0
+        total_moved = 0
+        for obj in meshes:
+            src = obj.vertex_groups.get(self.group_name)
+            if not src:
+                continue
+            if src.name == bone.name:
+                merged += 1
+                continue
+            target = obj.vertex_groups.get(bone.name)
+            if target is None:
+                target = obj.vertex_groups.new(name=bone.name)
+            # Collect first: adding weights while iterating groups is unsafe
+            moves = []
+            for v in obj.data.vertices:
+                for g in v.groups:
+                    if g.group == src.index and g.weight > 0.0:
+                        moves.append((v.index, g.weight))
+                        break
+            for vidx, weight in moves:
+                target.add([vidx], weight, 'ADD')
+            obj.vertex_groups.remove(src)
+            total_moved += len(moves)
+
+            # Remember the mapping and make sure the mesh is driven by the armature
+            try:
+                mapping = json.loads(obj.get('migoto_bone_map', '{}') or '{}')
+            except Exception:
+                mapping = {}
+            mapping[self.group_name] = bone.name
+            obj['migoto_bone_map'] = json.dumps(mapping, ensure_ascii=False)
+
+            has_mod = any(m.type == 'ARMATURE' and m.object == arm for m in obj.modifiers)
+            if not has_mod:
+                mod = obj.modifiers.new(name='Armature', type='ARMATURE')
+                mod.object = arm
+            if obj.parent is None:
+                obj.parent = arm
+                obj.matrix_parent_inverse = arm.matrix_world.inverted()
+            merged += 1
+
+        if not merged:
+            self.report({'ERROR'}, f'没有找到顶点组 {self.group_name}')
+            return {'CANCELLED'}
+        self.report({'INFO'}, f'{self.group_name} -> {bone.name}（合并权重 {total_moved} 个顶点）')
         return {'FINISHED'}
 
 
@@ -5040,6 +7128,10 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         obj = context.active_object
+        # When the armature is the active object (typical when picking a bone)
+        # still show the vertex groups of the selected mesh.
+        mesh_obj = obj if (obj and obj.type == 'MESH') else next(
+            (o for o in context.selected_objects if o.type == 'MESH'), None)
 
         # Bone binding tools - always visible
         row = layout.row(align=True)
@@ -5050,6 +7142,10 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         row.scale_y = 1.2
         row.operator('migoto.auto_bind_by_position', text='🤖 自动匹配 / Auto Match', icon='MOD_VERTEX_WEIGHT')
         row.operator('migoto.generate_skeleton', text='⚡ 生成骨骼(实验性)', icon='ARMATURE_DATA')
+        row = layout.row(align=True)
+        row.scale_y = 1.2
+        row.operator('migoto.load_skeleton_file',
+                     text='📂 从PMX加载骨架 / Load Skeleton (PMX)', icon='FILE_FOLDER')
         layout.separator()
 
         # Show exit button if in weight paint mode
@@ -5060,25 +7156,38 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             layout.separator()
 
         # Show vertex group list only for mesh objects
-        if not obj or obj.type != 'MESH':
+        if not mesh_obj:
             if obj and obj.type == 'ARMATURE':
                 layout.label(text='骨架已选中,可用上方按钮操作', icon='ARMATURE_DATA')
             else:
                 layout.label(text='请选中网格对象或骨架', icon='QUESTION')
             return
 
-        if not obj.vertex_groups:
+        if not mesh_obj.vertex_groups:
             layout.label(text='无顶点组 / No vertex groups')
             return
 
+        # Currently active bone (click a bone in the armature, then bind groups)
+        arm = _active_armature(context)
+        bone = arm.data.bones.active if arm else None
+        box = layout.box()
+        if bone:
+            box.label(text=f'当前骨骼 / Active bone: {bone.name}', icon='BONE_DATA')
+        else:
+            box.label(text='先在骨架里点选一根骨骼，再点顶点组右侧 🔗', icon='INFO')
+            box.label(text='Pick a bone, then press 🔗 next to a vertex group', icon='BLANK1')
+
         # List vertex groups
-        for vg in obj.vertex_groups:
+        for vg in mesh_obj.vertex_groups:
             row = layout.row(align=True)
             # Highlight active group
-            is_active = (obj.vertex_groups.active_index == vg.index)
+            is_active = (mesh_obj.vertex_groups.active_index == vg.index)
             icon = 'RADIOBUT_ON' if is_active else 'GROUP_VERTEX'
             # Click to show weight
             op = row.operator('migoto.show_vertex_weight', text=vg.name, icon=icon)
+            op.group_name = vg.name
+            # Bind to the active bone (merge + rename)
+            op = row.operator('migoto.bind_group_to_bone', text='', icon='LINKED')
             op.group_name = vg.name
             # Rename button
             op = row.operator('migoto.rename_vertex_group', text='', icon='GREASEPENCIL')
@@ -5138,6 +7247,8 @@ classes = (
     MIGOTO_OT_show_vertex_weight,
     MIGOTO_OT_exit_weight_paint,
     MIGOTO_OT_generate_skeleton,
+    MIGOTO_OT_load_skeleton_file,
+    MIGOTO_OT_bind_group_to_bone,
     MIGOTO_OT_bind_bone_to_group,
     MIGOTO_OT_bind_selected_bone,
     MIGOTO_OT_auto_bind_by_position,

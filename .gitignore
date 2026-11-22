@@ -1,23 +1,29 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+
 # Blender
 *.blend1
 *.blend2
-__pycache__/
+*.blend@
 
-# Python
-*.pyc
-*.pyo
-*.egg-info/
-dist/
-build/
-
-# OS
+# Editors / OS
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
+# Backups & local experiment files
+*.bak
+*.bak-*
+*.original-*
+*.new.md
 
+# Local test output (rendered previews, reports)
+tests/_*
+tests/output/
+*.log
