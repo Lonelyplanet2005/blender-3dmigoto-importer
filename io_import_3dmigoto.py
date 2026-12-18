@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.3
+3Dmigoto/XXMI Model Importer for Blender v3.25.4
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 3),
+    "version": (3, 25, 4),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -3796,11 +3796,6 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
     rot_x: bpy.props.FloatProperty(name="X 旋转 / Rotate X", default=0, min=-360, max=360, step=10, subtype='ANGLE', unit='ROTATION')
     rot_y: bpy.props.FloatProperty(name="Y 旋转 / Rotate Y", default=0, min=-360, max=360, step=10, subtype='ANGLE', unit='ROTATION')
     rot_z: bpy.props.FloatProperty(name="Z 旋转 / Rotate Z", default=0, min=-360, max=360, step=10, subtype='ANGLE', unit='ROTATION')
-    auto_upright: BoolProperty(
-        name="自动摆正 / Auto Upright",
-        description="原神/崩铁模型默认绕 X 轴 +90° 摆正为 Z 轴向上，并让脚底落在 XY 平面上 / Rotate Genshin/Star Rail Y-up models upright onto the XY plane",
-        default=True,
-    )
     split_parts: BoolProperty(name="分离部件 / Split Into Parts", default=True)
     load_textures: BoolProperty(name="加载贴图 / Load Textures", default=True)
     load_special_textures: BoolProperty(name="启用特殊贴图 / Enable Special Textures", default=True,
@@ -4002,8 +3997,7 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
         # Genshin / Star Rail dumps are Y-up. Rotate them into Blender's
         # Z-up space by default so characters stand on the XY plane instead
         # of lying on their back. Output from other games is already Z-up.
-        upright_rot_x = math.pi / 2.0 if (
-            self.auto_upright and game_fmt in ('gi', 'sr')) else 0.0
+        upright_rot_x = math.pi / 2.0 if game_fmt in ('gi', 'sr') else 0.0
         if upright_rot_x:
             print("  [Migoto] Auto upright: +90° around X (Y-up -> Z-up)")
 

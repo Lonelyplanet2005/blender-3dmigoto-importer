@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.25.3-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.25.4-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -88,7 +88,6 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 | 游戏 / Game | 影响 UV 解析与缩放 | 自动检测 |
 | 镜像 X/Y/Z | 翻转模型 | 关 |
 | 翻转面朝向 | 反转面绕序（修复 WW/EF 法线） | 关 |
-| 自动摆正 | 原神/崩铁自动绕 X 轴 +90° 转为 Z 轴向上，并让脚底落在 XY 平面 | 开 |
 | X/Y/Z 旋转 | 手动附加旋转角度 | 0° |
 | 缩放比例 / 自动缩放 | 手动倍数 / 按包围盒估算 | 1.0 / 关 |
 | 分离部件 | 每个 draw call 独立对象 | 开 |
@@ -128,6 +127,9 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.25.4 — 简化导入界面
+- 移除「自动摆正」开关，原神 / 崩铁 MOD 导入时始终自动摆正为 Z 轴向上、脚底落在 XY 平面
 
 ### v3.25.3 — 导入朝向默认值
 - 「翻转面朝向」默认值改为关闭
