@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.7
+3Dmigoto/XXMI Model Importer for Blender v3.25.8
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 7),
+    "version": (3, 25, 8),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7364,10 +7364,6 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         row.scale_y = 1.2
         row.operator('migoto.auto_bind_by_position', text='🤖 自动匹配 / Auto Match', icon='MOD_VERTEX_WEIGHT')
         row.operator('migoto.generate_skeleton', text='⚡ 生成骨骼(实验性)', icon='ARMATURE_DATA')
-        row = layout.row(align=True)
-        row.scale_y = 1.2
-        row.operator('migoto.load_skeleton_file',
-                     text='📂 从PMX加载骨架 / Load Skeleton (PMX)', icon='FILE_FOLDER')
         layout.separator()
 
         # Show exit button if in weight paint mode
