@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.25.5-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.25.6-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -29,7 +29,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 - 直接导入 `.ini`（自动解析 `.buf` / `.ib` / `.dds`），支持 ZIP / RAR / 7z 与文件夹
 - 游戏格式自动检测或手动指定；自动缩放（包围盒 → 约 1.7m 人形高度）、手动缩放、旋转/镜像
 - 按 draw call 自动拆分部件；「翻转面朝向」默认关闭（WW/EF 法线不对时可手动开启）
-- 原神 / 崩铁模型默认自动摆正为 Z 轴向上、脚底落在 XY 平面上（其他游戏保持原坐标）
+- 原神 / 崩铁模型默认自动摆正为 Z 轴向上、脚底落在 XY 平面上，并自动校正左右镜像（其他游戏保持原坐标）
 - GIMI 拆分部件按完整资源名配对 Position / Texcoord / Blend，不再把第一个顶点流套给所有部件；缺少显式 `ib` 时使用同名打包 IB
 
 ### 贴图
@@ -127,6 +127,10 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.25.6 — 左右镜像修复
+- 原神 / 崩铁导入时在摆正的基础上自动沿 X 轴镜像并反转面绕序，修复角色左右镜像（与 XXMI 导入预设一致）
+- 手动「镜像 X」现在叠加在自动校正之上，勾选后会再镜像一次
 
 ### v3.25.5 — 自动检测修复
 - 游戏自动检测支持 INI 中没有 `GIMI` 路径标记的旧版原神 MOD（识别 GIMI 关键词、`vb1 = ...Blend` 写法和 `Resource\ZZMI\` 等命名空间）

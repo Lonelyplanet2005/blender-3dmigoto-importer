@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.5
+3Dmigoto/XXMI Model Importer for Blender v3.25.6
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 5),
+    "version": (3, 25, 6),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -4019,15 +4019,21 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
             game_fmt = detect_game_format_from_ini(ini_content)
             print(f"  [Migoto] Game format: {game_fmt}")
 
-        # Genshin / Star Rail dumps are Y-up. Rotate them into Blender's
-        # Z-up space by default so characters stand on the XY plane instead
-        # of lying on their back. Output from other games is already Z-up.
+        # Genshin / Star Rail dumps are Y-up and face the wrong way after
+        # axis conversion. Rotate them into Blender's Z-up space by default
+        # and mirror over X (with reversed winding) to fix left/right, like
+        # the XXMI import preset. Output from other games is already Z-up.
         upright_rot_x = math.pi / 2.0 if game_fmt in ('gi', 'sr') else 0.0
+        auto_mirror_x = bool(upright_rot_x)
         if upright_rot_x:
             print("  [Migoto] Auto upright: +90° around X (Y-up -> Z-up)")
+            print("  [Migoto] Auto mirror: X (fix left-right orientation)")
+
+        # Manual Mirror X toggles on top of the automatic correction.
+        net_mirror_x = bool(self.mirror_x) != auto_mirror_x
 
         # Load mesh data per IB
-        mesh_data = load_mesh_data(resolved, draw_calls, mirror_x=self.mirror_x, mirror_y=self.mirror_y, mirror_z=self.mirror_z, rot_x=self.rot_x + upright_rot_x, rot_y=self.rot_y, rot_z=self.rot_z, uv_format=self.uv_format, game_format=game_fmt, scale=1.0, ini_path=ini_path)
+        mesh_data = load_mesh_data(resolved, draw_calls, mirror_x=net_mirror_x, mirror_y=self.mirror_y, mirror_z=self.mirror_z, rot_x=self.rot_x + upright_rot_x, rot_y=self.rot_y, rot_z=self.rot_z, uv_format=self.uv_format, game_format=game_fmt, scale=1.0, ini_path=ini_path)
 
         # Last-resort upright check when the INI has no game marker at all:
         # Y-up dumps are much taller on Y than on Z. Skip if the user already
@@ -4044,9 +4050,12 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                     for _md in mesh_data.values():
                         if _md.get('positions'):
                             _md['positions'] = [
-                                (x, -z, y) for x, y, z in _md['positions']]
+                                (-x, -z, y) for x, y, z in _md['positions']]
                     upright_rot_x = math.pi / 2.0
+                    auto_mirror_x = True
+                    net_mirror_x = bool(self.mirror_x) != auto_mirror_x
                     print("  [Migoto] Auto upright: Y-up bounds detected (unknown game)")
+                    print("  [Migoto] Auto mirror: X (fix left-right orientation)")
 
         # --- Auto-scale & effective scale ---
         # Game-specific default scales (game engine coordinate units -> Blender meters)
@@ -4261,7 +4270,7 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                 mat = materials.get(dc.get('section'))
 
                 obj, cnt = build_object(dc['name'], positions, uvs, tris, mat, coll,
-                                        mirror_faces=self.mirror_x or self.mirror_y or self.mirror_z or self.flip_normals,
+                                        mirror_faces=net_mirror_x or self.mirror_y or self.mirror_z or self.flip_normals,
                                         blend_weights=md.get('blend_weights'))
                 if cnt > 0:
                     obj_count += 1
@@ -4312,7 +4321,7 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                     mat = materials.get(ib)
                     md = _resolve_lookup(mesh_data, ib)
                     obj, cnt = build_object(f"{mod_name}_merged", positions, uvs, tris, mat, coll,
-                                            mirror_faces=self.mirror_x or self.mirror_y or self.mirror_z or self.flip_normals,
+                                            mirror_faces=net_mirror_x or self.mirror_y or self.mirror_z or self.flip_normals,
                                             blend_weights=md.get('blend_weights') if md else None)
                     if cnt > 0:
                         obj_count += 1
