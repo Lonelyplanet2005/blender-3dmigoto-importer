@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.25.6-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.25.7-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -127,6 +127,10 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.25.7 — 骨骼列表滚动修复
+- 修复「MMD 标准骨骼」与「其他骨骼」共用同一个 UIList 状态导致的滚动互相干扰、无法正常上下滚动的问题
+- 两个骨骼列表现在各自独立滚动，最多显示 10 行并带滚动条；刷新/搜索后自动校正当选索引
 
 ### v3.25.6 — 左右镜像修复
 - 原神 / 崩铁导入时在摆正的基础上自动沿 X 轴镜像并反转面绕序，修复角色左右镜像（与 XXMI 导入预设一致）

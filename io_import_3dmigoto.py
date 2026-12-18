@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.6
+3Dmigoto/XXMI Model Importer for Blender v3.25.7
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 6),
+    "version": (3, 25, 7),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7043,6 +7043,12 @@ class MIGOTO_OT_refresh_bones(bpy.types.Operator):
                 item.is_mmd = False
                 other_count += 1
 
+        # Keep the active indices valid after the lists were rebuilt.
+        if scene.migoto_bone_index >= len(scene.migoto_bones):
+            scene.migoto_bone_index = max(0, len(scene.migoto_bones) - 1)
+        if scene.migoto_other_bone_index >= len(scene.migoto_other_bones):
+            scene.migoto_other_bone_index = max(0, len(scene.migoto_other_bones) - 1)
+
         self.report({'INFO'}, f'MMD: {mmd_count}, 其他: {other_count}')
         return {'FINISHED'}
 
@@ -7308,10 +7314,11 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
         box.label(text=f'MMD 标准骨骼 ({len(mmd_bones)})', icon='CHECKBOX_HLT')
         if len(mmd_bones) > 0:
             box.template_list(
-                'MIGOTO_UL_bone_list', '',
+                'MIGOTO_UL_bone_list', 'migoto_mmd_bones',
                 context.scene, 'migoto_bones',
                 context.scene, 'migoto_bone_index',
                 rows=min(len(mmd_bones), 10),
+                maxrows=10,
             )
         else:
             box.label(text='无 / None', icon='INFO')
@@ -7321,10 +7328,11 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
         box.label(text=f'其他骨骼 ({len(other_bones)}) - 可删除', icon='ERROR')
         if len(other_bones) > 0:
             box.template_list(
-                'MIGOTO_UL_bone_list', '',
+                'MIGOTO_UL_bone_list', 'migoto_other_bones',
                 context.scene, 'migoto_other_bones',
                 context.scene, 'migoto_other_bone_index',
                 rows=min(len(other_bones), 10),
+                maxrows=10,
             )
         else:
             box.label(text='无 / None', icon='INFO')
