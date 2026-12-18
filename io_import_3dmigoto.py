@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.3
+3Dmigoto/XXMI Model Importer for Blender v3.26.4
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 3),
+    "version": (3, 26, 4),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -6536,6 +6536,27 @@ def _armature_for_mesh(context, mesh_obj):
     return arm
 
 
+def _ensure_armature_link(mesh_obj, arm):
+    """Connect the mesh to the armature (modifier + parent); never touches weights.
+
+    Blender's Weight Paint bone selection only works once the mesh actually has
+    an Armature modifier. Freshly imported MOD meshes and the MMD armature are
+    separate objects until a bind operation creates that link.
+    """
+    if mesh_obj is None or arm is None:
+        return False
+    changed = False
+    if not any(m.type == 'ARMATURE' and m.object == arm for m in mesh_obj.modifiers):
+        mod = mesh_obj.modifiers.new(name='Armature', type='ARMATURE')
+        mod.object = arm
+        changed = True
+    if mesh_obj.parent is None:
+        mesh_obj.parent = arm
+        mesh_obj.matrix_parent_inverse = arm.matrix_world.inverted()
+        changed = True
+    return changed
+
+
 def _weight_paint_with_pose(context, mesh_obj, arm=None):
     """Keep the mesh in Weight Paint and make its armature stay in Pose Mode.
 
@@ -6545,6 +6566,8 @@ def _weight_paint_with_pose(context, mesh_obj, arm=None):
     """
     if arm is None:
         arm = _armature_for_mesh(context, mesh_obj)
+    if arm is not None:
+        _ensure_armature_link(mesh_obj, arm)
     if context.view_layer.objects.active != mesh_obj:
         context.view_layer.objects.active = mesh_obj
     mesh_obj.select_set(True)

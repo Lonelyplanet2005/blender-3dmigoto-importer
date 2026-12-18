@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.3-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.4-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -97,7 +97,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 ### 绑 MMD 骨架（推荐流程）
 
 1. 导入 MOD；用 MMD tools 导入 PMX 骨架，选中骨架后在侧栏「骨骼管理」→ **📥 提取MMD骨架**
-2. 保持骨架选中，再选中网格进入 **权重绘制模式**；在「顶点组」列表里点一个顶点组名称，该组会高亮并显示权重，同时插件会让骨架进入 **姿态模式**（骨骼为可选的有体积样式）
+2. 保持骨架选中，再选中网格进入 **权重绘制模式**；在「顶点组」列表里点一个顶点组名称，该组会高亮并显示权重，同时插件会让骨架进入 **姿态模式**（骨骼为可选的有体积样式）；如果网格还没关联骨架，会自动添加 Armature 修改器和父级关联（不改权重）
 3. 如果骨骼仍是描边样式：点面板里的 **🦴 准备骨骼选择**。然后在 3D 视图标题栏切到 **骨骼选择**（快捷键 `3`），用 `Alt+LMB` 或 `Shift+Ctrl+LMB` 点骨骼；建议给骨架开启 **In Front / 在前面**
 4. 点 **🔗 绑定当前顶点组到当前骨骼**：权重合并并改名成骨骼名，保持在权重绘制模式并自动选中合并后的顶点组
 5. 再点下一个顶点组和骨骼，重复 3~4 即可连续绑定
@@ -129,6 +129,10 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.4 — 权重显示时自动关联骨架
+- 点击顶点组名称显示权重时，若网格还没关联骨架，自动添加 Armature 修改器并设为骨架子级（不修改权重）
+- 关联后 Blender 的权重绘制骨骼选择即可正常使用；这是之前必须先点「自动匹配 / 绑定」才能选骨骼的原因
 
 ### v3.26.3 — 权重绘制下恢复可选的有体积骨骼
 - 点击顶点组名称显示权重时，插件会自动让骨架进入姿态模式、网格保持权重绘制（骨骼不再是不可选的描边样式）
