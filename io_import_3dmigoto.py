@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.1
+3Dmigoto/XXMI Model Importer for Blender v3.25.2
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 1),
+    "version": (3, 25, 2),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -712,27 +712,36 @@ def read_blend_weights(filepath, stride=32, byte_offset=0):
                 print(f"  [Migoto] Blend uint16 bone-only (fallback): stride={stride}, offset={byte_offset}, num_bones={num_bones}, verts={n}, non_empty={non_empty}")
                 return result
 
-    # Original float32 weight format (stride >= 32)
-    # Auto-detect bone index offset
-    # Bone indices are uint32 values typically in range [1, 200]
-    # They appear after the 4 x float32 weights (offset >= 16)
-    bone_offset = 16  # default
-    best_count = 0
+    # Original float32 weight format (stride >= 32).  Check the complete
+    # consecutive bone-index run for every possible offset.  Counting only
+    # one column and requiring it to be nonzero picked offset 20 on the hair
+    # buffer: real bone 0 at offset 16 was skipped, the other three bones
+    # shifted into the wrong weight slots, and the next record's float bits
+    # were read as a fourth bone.  Root bone 0 is valid, while float bits are
+    # not valid bone indices, so score every slot (zero allowed).
+    sample_n = min(n, 500)
+    bone_offset = 16
+    best_score = None
     for off in range(16, min(stride - 3, 28), 4):
-        count = 0
-        for i in range(min(n, 500)):
-            if i * stride + off + 4 > len(data):
-                break
-            v = struct.unpack_from('<I', data, i * stride + off)[0]
-            if 0 < v < 200:
-                count += 1
-        if count > best_count:
-            best_count = count
+        slots = min(4, (stride - off) // 4)
+        if slots <= 0:
+            continue
+        good = 0
+        bad = 0
+        for i in range(sample_n):
+            vals = struct.unpack_from('<%dI' % slots, data, i * stride + off)
+            for v in vals:
+                if v == 0:
+                    continue
+                if v < 4096:
+                    good += 1
+                else:
+                    bad += 1
+        # Prefer a full four-slot run when two offsets are otherwise valid.
+        score = good - bad * 8 + (1 if slots == 4 else 0)
+        if best_score is None or score > best_score:
+            best_score = score
             bone_offset = off
-
-    # If no valid bone indices found at any offset, try offset 20
-    if best_count == 0:
-        bone_offset = 20
 
     result = []
     for i in range(n):
@@ -752,7 +761,10 @@ def read_blend_weights(filepath, stride=32, byte_offset=0):
 
         vert_weights = []
         for w, b in zip(weights, bones):
-            if w > 0.001 and b > 0:
+            # Bone 0 is the root bone in GIMI exports, not an empty slot.
+            # Dropping it made every root-bound hair vertex unweighted and
+            # removed the root contribution from body/head vertices.
+            if w > 0.001:
                 vert_weights.append((b, w))
         result.append(vert_weights)
     return result
@@ -1001,6 +1013,83 @@ def build_component_texture_map(ini_path, ini_dir, resolved):
                 section_textures[section] = comp_textures[comp_num]
 
     return section_textures
+
+
+def _infer_missing_ib_resource(section_name, resources):
+    """GIMI split draws sometimes omit ``ib`` on the section matching index 0.
+
+    The exporter still writes ``Resource<Section>IB`` next to the INI.  Only
+    use it when the names match exactly; this is deliberately not a search by
+    `match_first_index` or by hash (several components share a draw hash).
+    """
+    if not section_name.lower().startswith('textureoverride'):
+        return None
+    stem = section_name[len('TextureOverride'):]
+    if not stem:
+        return None
+    wanted = ('resource' + stem + 'ib').lower()
+    matches = [name for name in resources if name.lower() == wanted]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _infer_component_streams(ib_name, resources):
+    """Return Position/Texcoord/Blend resources named for one GIMI component.
+
+    Genshin-style overrides use different hashes for a vertex buffer and its
+    index buffer, so hashes cannot pair them.  Resource names can:
+    ``ResourceBladeBodyAIB`` belongs to ``ResourceBladeBodyPosition``,
+    ``ResourceBladeBodyTexcoord`` and ``ResourceBladeBodyBlend``.  Matching a
+    whole component stem avoids the old fallback which, for this INI, attached
+    the first VB group (Hair) to every other mesh.
+    """
+    def _norm(text):
+        return re.sub(r'[_\-\s]+', '', text).lower()
+
+    if not ib_name:
+        return {}
+    ib_tail = ib_name[8:] if ib_name.lower().startswith('resource') else ib_name
+    if ib_tail.lower().endswith('ib'):
+        ib_tail = ib_tail[:-2]
+    ib_stem = _norm(ib_tail)
+    if not ib_stem:
+        return {}
+
+    role_suffixes = (
+        ('position', ('position',)),
+        ('texcoord', ('texcoord', 'texcoords', 'uv')),
+        ('blend', ('blend', 'blendweights', 'weights')),
+    )
+    best = {}
+    for resource_name, rdata in resources.items():
+        if not resource_name.lower().startswith('resource'):
+            continue
+        tail = _norm(resource_name[8:])
+        for role, suffixes in role_suffixes:
+            suffix = next((s for s in suffixes if tail.endswith(s)), None)
+            if not suffix or len(tail) == len(suffix):
+                continue
+            base = tail[:-len(suffix)]
+            if base == ib_stem:
+                score = 100000 + len(base)
+            elif ib_stem.startswith(base):
+                score = 10000 + len(base)
+            elif base.startswith(ib_stem):
+                score = 1000 + len(base)
+            else:
+                continue
+            # Position / Texcoord without a declared stride are not streams.
+            if role in ('position', 'texcoord') and not rdata.get('stride'):
+                continue
+            if score > best.get(role, (0, None))[0]:
+                best[role] = (score, resource_name)
+            break
+    return {role: value[1] for role, value in best.items()}
+
+
+def _unique_hash_resource(hash_vb_global, key):
+    """A resource is only a safe global fallback when there is exactly one."""
+    names = {entry.get(key) for entry in hash_vb_global.values() if entry.get(key)}
+    return next(iter(names)) if len(names) == 1 else None
 
 
 def parse_ini_full(ini_path):
@@ -1319,6 +1408,12 @@ def parse_ini_full(ini_path):
                 continue
             if sd.get('handling') == 'skip':
                 continue
+            if sd.get('match_first_index') is not None and not sd.get('ib'):
+                inferred_ib = _infer_missing_ib_resource(sn, resources)
+                if inferred_ib:
+                    sd['ib'] = inferred_ib
+                    print(f"  [Migoto] IB: {sn} uses packaged {inferred_ib} "
+                          f"(not assigned explicitly in INI)")
             if sd.get('match_first_index') is not None and sd.get('ib'):
                 auto_sections.append(sn)
 
@@ -1331,20 +1426,26 @@ def parse_ini_full(ini_path):
         vb1 = hb.get('vb1')
         vb2 = hb.get('vb2')
         group_vbs = hb.get('vbs', {}).copy()
+
+        # Different VB/IB hashes in GIMI mean a group often has no streams at
+        # all here.  Pair by the component stem first, then allow the global
+        # fallback only when it is unambiguous.  Never pick "the first VB in
+        # the INI": that attached Hair to Head and Body in multi-part mods.
+        for sn in auto_sections:
+            ib_name = sections[sn].get('ib')
+            inferred = _infer_component_streams(ib_name, resources)
+            if not vb0 and inferred.get('position'):
+                vb0 = inferred['position']
+            if not vb1 and inferred.get('texcoord'):
+                vb1 = inferred['texcoord']
+            if not vb2 and inferred.get('blend'):
+                vb2 = inferred['blend']
         if not vb0:
-            for h2, hb2 in hash_vb_global.items():
-                if hb2.get('vb0'): vb0 = hb2['vb0']; break
+            vb0 = _unique_hash_resource(hash_vb_global, 'vb0')
         if not vb1:
-            for h2, hb2 in hash_vb_global.items():
-                if hb2.get('vb1'): vb1 = hb2['vb1']; break
+            vb1 = _unique_hash_resource(hash_vb_global, 'vb1')
         if not vb2:
-            for h2, hb2 in hash_vb_global.items():
-                if hb2.get('vb2'): vb2 = hb2['vb2']; break
-        # Merge additional VBs from all hash entries
-        for h2, hb2 in hash_vb_global.items():
-            for vbk, vbv in hb2.get('vbs', {}).items():
-                if vbv and vbk not in group_vbs:
-                    group_vbs[vbk] = vbv
+            vb2 = _unique_hash_resource(hash_vb_global, 'vb2')
 
         # Collect textures
         hash_tex = {}
@@ -2817,6 +2918,7 @@ def build_texture_catalog(ini_path, mod_root=None):
         'resources': resources,
         'by_resource': by_resource,
         'by_hash': by_hash,
+        'sections': sections,
         'components': components,
         'list': listed,
         'paths': [t['path'] for t in listed],
@@ -2937,6 +3039,34 @@ def _find_sibling_texture(diffuse_path, tex_type, paths, catalog=None):
     return ordered[0] if ordered else None
 
 
+def _named_texture_group(dc, catalog):
+    """Maps a draw section to sibling texture overrides by their full name.
+
+    GIMI writes the material separately from the draw, e.g.
+      [TextureOverrideBladeBodyB]         match_first_index = 35790
+      [TextureOverrideBladeBodyBDiffuse]  this = ResourceBladeBodyBDiffuse
+      [TextureOverrideBladeBodyBLightMap] this = ResourceBladeBodyBLightMap
+    The B/C suffix is one letter and was ignored by token-based fuzzy
+    matching, so every part could receive the A texture.
+    """
+    sec_lower = (dc.get('section') or '').lower()
+    if not sec_lower:
+        return []
+    paths = []
+    by_resource = catalog.get('by_resource', {})
+    for sec_name, info in catalog.get('sections', {}).items():
+        if not sec_name.startswith(sec_lower) or sec_name == sec_lower:
+            continue
+        suffix = sec_name[len(sec_lower):]
+        if type_from_name(suffix) is None:
+            continue
+        for ref in info.get('refs', []):
+            fp = by_resource.get((ref or '').lower())
+            if fp and fp not in paths:
+                paths.append(fp)
+    return paths
+
+
 def _section_candidate_groups(dc, catalog):
     """Ordered (kind, paths) candidate groups for one draw call section.
 
@@ -2951,6 +3081,10 @@ def _section_candidate_groups(dc, catalog):
             explicit.append(fp)
     if explicit:
         groups.append(('explicit', explicit))
+
+    named = _named_texture_group(dc, catalog)
+    if named:
+        groups.append(('named', named))
 
     comp_num = _component_number(dc.get('section'))
     if comp_num is not None:
@@ -2975,8 +3109,9 @@ def build_section_texture_map(draw_calls, catalog, include_special=True):
     Returns {section: {'diffuse': path, 'normal': path, 'lightmap': path, ...}}
     and stores the candidate pool on each draw call as dc['_all_textures'].
 
-    Priority for each candidate pool: explicit INI slot refs -> Component-N
-    pool -> texture-override hash -> name similarity. The diffuse slot is only
+    Priority for each candidate pool: explicit INI slot refs -> named sibling
+    texture overrides -> Component-N pool -> texture-override hash -> name
+    similarity. The diffuse slot is only
     filled with textures classified as base colour (or unclassifiable ones);
     light/normal/mask/alpha maps are never used as base colour. Special maps
     are taken from the high-confidence pools, or from the sibling texture of

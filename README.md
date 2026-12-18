@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.25.1-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.25.2-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -29,6 +29,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 - 直接导入 `.ini`（自动解析 `.buf` / `.ib` / `.dds`），支持 ZIP / RAR / 7z 与文件夹
 - 游戏格式自动检测或手动指定；自动缩放（包围盒 → 约 1.7m 人形高度）、手动缩放、旋转/镜像
 - 按 draw call 自动拆分部件；「翻转面朝向」修复 WW/EF 法线
+- GIMI 拆分部件按完整资源名配对 Position / Texcoord / Blend，不再把第一个顶点流套给所有部件；缺少显式 `ib` 时使用同名打包 IB
 
 ### 贴图
 - **路径解析**：跨 INI（`mod.ini` + `img.ini`）、多级子目录、大小写不一致、兄弟目录（`Denia liber/Textures`）
@@ -41,6 +42,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 ### 骨骼 / 权重
 - 读取 Blend 缓冲：原神/星铁/绝区零 float32、鸣潮 R8×8、终末地 uint16，并做**权重归一化**
+- GIMI float32 权重保留有效的根骨骼 0 号，按整组连续槽位识别骨骼偏移，避免权重错位
 - **PMX 骨架加载**：直接读 PMX，按整个 MOD 包围盒自动缩放与脚底对齐（Y-up / Z-up 自动判断）
 - **点选绑定**：选中骨架里的一根骨骼 → 点顶点组右侧 🔗 → 权重合并并改名成骨骼名（多对一自动相加）
 - 从 MMD tools 已导入的模型提取骨架
@@ -126,6 +128,7 @@ blender-3dmigoto-importer/
 ## 更新日志 / Changelog
 
 ### v3.25.x — 权重与终末地修复
+- v3.25.2 GIMI 多部件模型修复：按部件名绑定各自的顶点/UV/权重流，恢复打包的同名 IB；根骨骼 0 号权重不再丢失或错位；按完整后缀匹配 BodyA/B/C、HeadA/B 的贴图
 - v3.25.1 顶点权重归一化（鸣潮 8 影响、和不为 1 的问题）；终末地骨骼编号保持部件局部
 - v3.25.0 终末地权重读取重写：识别 `*-Blend.buf` 的 uint16 权重 + uint16 骨骼布局
 - v3.24.0 终末地 UV 修复：UV 槽位按名字选择、`f32@0` 优先 + 自动检测兜底
