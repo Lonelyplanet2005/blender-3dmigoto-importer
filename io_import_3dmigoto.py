@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.8
+3Dmigoto/XXMI Model Importer for Blender v3.25.9
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 8),
+    "version": (3, 25, 9),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -4857,6 +4857,13 @@ class MIGOTO_PG_bone_item(bpy.types.PropertyGroup):
     is_mmd: bpy.props.BoolProperty(name="Is MMD", default=False)
 
 
+class MIGOTO_PG_group_candidate(bpy.types.PropertyGroup):
+    """骨骼绑定的候选顶点组"""
+    name: bpy.props.StringProperty(name="Group Name")
+    score: bpy.props.FloatProperty(name="Average Distance", default=0.0)
+    vertices: bpy.props.IntProperty(name="Weighted Vertices", default=0)
+
+
 class MIGOTO_UL_bone_list(bpy.types.UIList):
     """骨骼列表(带滚动条)"""
     bl_idname = "MIGOTO_UL_bone_list"
@@ -6474,6 +6481,69 @@ def _selected_meshes(context):
     return meshes
 
 
+def _meshes_for_binding(context, arm=None):
+    """Meshes to bind: selected meshes plus meshes already driven by the armature.
+
+    In Pose Mode the armature is the active object, so do not require the
+    user to keep every mesh selected as well.
+    """
+    meshes = list(_selected_meshes(context))
+    seen = {o.name for o in meshes}
+    if arm is not None:
+        for o in bpy.data.objects:
+            if o.type != 'MESH' or o.name in seen:
+                continue
+            if o.parent == arm or any(
+                    m.type == 'ARMATURE' and m.object == arm for m in o.modifiers):
+                meshes.append(o)
+                seen.add(o.name)
+    return meshes
+
+
+def _collect_group_candidates(arm, bone, meshes, limit=10):
+    """Vertex groups closest to a bone, by weighted distance to the bone segment."""
+    if arm is None or bone is None or not meshes:
+        return []
+    a = arm.matrix_world @ bone.head_local
+    b = arm.matrix_world @ bone.tail_local
+    ab = b - a
+    ab_len2 = ab.length_squared
+    stats = {}
+    for obj in meshes:
+        if obj.type != 'MESH' or not obj.vertex_groups:
+            continue
+        mw = obj.matrix_world
+        vgs = obj.vertex_groups
+        for v in obj.data.vertices:
+            if not v.groups:
+                continue
+            co = mw @ v.co
+            if ab_len2 > 1e-12:
+                t = (co - a).dot(ab) / ab_len2
+                t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+                dist = (co - (a + ab * t)).length
+            else:
+                dist = (co - a).length
+            for g in v.groups:
+                if g.weight <= 0.001 or g.group >= len(vgs):
+                    continue
+                name = vgs[g.group].name
+                item = stats.get(name)
+                if item is None:
+                    item = stats[name] = [0.0, 0.0, 0]
+                item[0] += dist * g.weight
+                item[1] += g.weight
+                item[2] += 1
+    cands = []
+    for name, (weighted_dist, weight_sum, count) in stats.items():
+        if name == bone.name:  # already merged into this bone
+            continue
+        avg_dist = weighted_dist / weight_sum if weight_sum > 0.0 else 1e9
+        cands.append({'name': name, 'score': avg_dist, 'vertices': count})
+    cands.sort(key=lambda c: c['score'])
+    return cands[:limit]
+
+
 class MIGOTO_OT_bind_group_to_bone(bpy.types.Operator):
     """把顶点组合并绑定到当前激活骨骼 / Merge a vertex group into the active bone"""
     bl_idname = "migoto.bind_group_to_bone"
@@ -6493,9 +6563,9 @@ class MIGOTO_OT_bind_group_to_bone(bpy.types.Operator):
         if not bone:
             self.report({'ERROR'}, '骨架里没有激活的骨骼（在姿态模式/编辑模式点一根骨骼）')
             return {'CANCELLED'}
-        meshes = _selected_meshes(context)
+        meshes = _meshes_for_binding(context, arm)
         if not meshes:
-            self.report({'ERROR'}, '请同时选中要绑定的网格对象')
+            self.report({'ERROR'}, '请先选中网格对象，或让网格由该骨架驱动')
             return {'CANCELLED'}
 
         merged = 0
@@ -6542,8 +6612,78 @@ class MIGOTO_OT_bind_group_to_bone(bpy.types.Operator):
         if not merged:
             self.report({'ERROR'}, f'没有找到顶点组 {self.group_name}')
             return {'CANCELLED'}
+        if hasattr(context.scene, 'migoto_group_candidates'):
+            context.scene.migoto_group_candidates.clear()
         self.report({'INFO'}, f'{self.group_name} -> {bone.name}（合并权重 {total_moved} 个顶点）')
         return {'FINISHED'}
+
+
+class MIGOTO_OT_find_group_candidates(bpy.types.Operator):
+    """按到当前骨骼的距离排序，列出附近顶点组 / List vertex groups near the active bone"""
+    bl_idname = "migoto.find_group_candidates"
+    bl_label = "查找附近顶点组 / Find Nearby Groups"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        arm = _active_armature(context)
+        if not arm:
+            self.report({'ERROR'}, '请先选中一个骨架')
+            return {'CANCELLED'}
+        bone = arm.data.bones.active
+        if not bone:
+            self.report({'ERROR'}, '请先在姿态模式里选中一根骨骼')
+            return {'CANCELLED'}
+        meshes = _meshes_for_binding(context, arm)
+        if not meshes:
+            self.report({'ERROR'}, '请先选中网格对象，或让网格由该骨架驱动')
+            return {'CANCELLED'}
+
+        scene = context.scene
+        coll = scene.migoto_group_candidates
+        coll.clear()
+        scene.migoto_candidate_bone = bone.name
+        scene.migoto_candidate_armature = arm.name
+        cands = _collect_group_candidates(arm, bone, meshes, limit=10)
+        for c in cands:
+            item = coll.add()
+            item.name = c['name']
+            item.score = c['score']
+            item.vertices = c['vertices']
+        if not cands:
+            self.report({'WARNING'}, f'骨骼 {bone.name} 没有可绑定的候选顶点组')
+        else:
+            self.report({'INFO'}, f'为骨骼 {bone.name} 找到 {len(cands)} 个候选顶点组')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_bind_nearest_group(bpy.types.Operator):
+    """把距离当前骨骼最近的顶点组绑定到该骨骼 / Bind the nearest vertex group to the active bone"""
+    bl_idname = "migoto.bind_nearest_group"
+    bl_label = "绑定最近顶点组 / Bind Nearest Group"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        arm = _active_armature(context)
+        if not arm:
+            self.report({'ERROR'}, '请先选中一个骨架')
+            return {'CANCELLED'}
+        bone = arm.data.bones.active
+        if not bone:
+            self.report({'ERROR'}, '请先在姿态模式里选中一根骨骼')
+            return {'CANCELLED'}
+        meshes = _meshes_for_binding(context, arm)
+        if not meshes:
+            self.report({'ERROR'}, '请先选中网格对象，或让网格由该骨架驱动')
+            return {'CANCELLED'}
+        cands = _collect_group_candidates(arm, bone, meshes, limit=1)
+        if not cands:
+            self.report({'WARNING'}, f'骨骼 {bone.name} 没有可绑定的候选顶点组')
+            return {'CANCELLED'}
+        group_name = cands[0]['name']
+        res = bpy.ops.migoto.bind_group_to_bone(group_name=group_name)
+        if 'FINISHED' in res:
+            self.report({'INFO'}, f'已将最近顶点组 {group_name} 绑定到 {bone.name}')
+        return res
 
 
 class MIGOTO_OT_generate_skeleton(bpy.types.Operator):
@@ -7350,10 +7490,15 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         obj = context.active_object
+        arm = _active_armature(context)
         # When the armature is the active object (typical when picking a bone)
         # still show the vertex groups of the selected mesh.
         mesh_obj = obj if (obj and obj.type == 'MESH') else next(
             (o for o in context.selected_objects if o.type == 'MESH'), None)
+        if mesh_obj is None and arm is not None:
+            linked = _meshes_for_binding(context, arm)
+            if linked:
+                mesh_obj = linked[0]
 
         # Bone binding tools - always visible
         row = layout.row(align=True)
@@ -7386,11 +7531,33 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             return
 
         # Currently active bone (click a bone in the armature, then bind groups)
-        arm = _active_armature(context)
         bone = arm.data.bones.active if arm else None
         box = layout.box()
         if bone:
             box.label(text=f'当前骨骼 / Active bone: {bone.name}', icon='BONE_DATA')
+            bind_meshes = _meshes_for_binding(context, arm)
+            if any(o.vertex_groups.get(bone.name) for o in bind_meshes):
+                box.label(text=f'✓ 已绑定同名顶点组 / Bound: {bone.name}', icon='LINKED')
+            else:
+                box.label(text='尚未绑定同名顶点组 / Not bound yet', icon='INFO')
+            row = box.row(align=True)
+            row.scale_y = 1.2
+            row.operator('migoto.find_group_candidates',
+                         text='🔍 查找附近顶点组 / Find Nearby', icon='VIEWZOOM')
+            row.operator('migoto.bind_nearest_group',
+                         text='⚡ 绑定最近 / Bind Nearest', icon='LINKED')
+            cands = context.scene.migoto_group_candidates
+            if (len(cands) and context.scene.migoto_candidate_bone == bone.name
+                    and context.scene.migoto_candidate_armature == arm.name):
+                box.label(text='候选（平均距离越小越接近）:', icon='SORT_DESC')
+                for c in cands:
+                    crow = box.row(align=True)
+                    crow.label(text=c.name, icon='GROUP_VERTEX')
+                    crow.label(text=f'{c.score:.3f} / {c.vertices} 顶点')
+                    op = crow.operator('migoto.bind_group_to_bone', text='绑定', icon='LINKED')
+                    op.group_name = c.name
+            else:
+                box.label(text='点“查找附近顶点组”查看候选，再点“绑定”', icon='INFO')
         else:
             box.label(text='先在骨架里点选一根骨骼，再点顶点组右侧 🔗', icon='INFO')
             box.label(text='Pick a bone, then press 🔗 next to a vertex group', icon='BLANK1')
@@ -7428,6 +7595,7 @@ classes = (
     MIGOTO_PG_mesh_group,
     MIGOTO_PG_mesh_groups,
     MIGOTO_PG_bone_item,
+    MIGOTO_PG_group_candidate,
     MIGOTO_UL_bone_list,
     MIGOTO_OT_load_textures,
     MIGOTO_OT_apply_texture,
@@ -7467,6 +7635,8 @@ classes = (
     MIGOTO_OT_generate_skeleton,
     MIGOTO_OT_load_skeleton_file,
     MIGOTO_OT_bind_group_to_bone,
+    MIGOTO_OT_find_group_candidates,
+    MIGOTO_OT_bind_nearest_group,
     MIGOTO_OT_bind_bone_to_group,
     MIGOTO_OT_bind_selected_bone,
     MIGOTO_OT_auto_bind_by_position,
@@ -7495,6 +7665,9 @@ def register():
     bpy.types.Scene.migoto_bone_index = bpy.props.IntProperty(default=0)
     bpy.types.Scene.migoto_other_bones = bpy.props.CollectionProperty(type=MIGOTO_PG_bone_item)
     bpy.types.Scene.migoto_other_bone_index = bpy.props.IntProperty(default=0)
+    bpy.types.Scene.migoto_group_candidates = bpy.props.CollectionProperty(type=MIGOTO_PG_group_candidate)
+    bpy.types.Scene.migoto_candidate_bone = bpy.props.StringProperty(default='')
+    bpy.types.Scene.migoto_candidate_armature = bpy.props.StringProperty(default='')
 
 
 def unregister():
@@ -7510,6 +7683,9 @@ def unregister():
     del bpy.types.Scene.migoto_bone_index
     del bpy.types.Scene.migoto_other_bones
     del bpy.types.Scene.migoto_other_bone_index
+    del bpy.types.Scene.migoto_group_candidates
+    del bpy.types.Scene.migoto_candidate_bone
+    del bpy.types.Scene.migoto_candidate_armature
     # Clean up preview collections
     for pcoll in _preview_collections.values():
         bpy.utils.previews.remove(pcoll)

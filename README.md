@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.25.8-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.25.9-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -98,9 +98,9 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 1. 导入 MOD，选中任意部件
 2. 用 MMD tools 导入 PMX 骨架，选中这个骨架，在侧栏「骨骼管理」→ **📥 提取MMD骨架**（或先「刷新骨骼列表」查看骨骼）
-3. Shift 同时选中骨架和网格（活动对象为骨架），`Ctrl+Tab` 进姿态模式点选一根骨骼，再回物体模式
-4. 顶点组列表里点该组右侧 **🔗**，权重会合并并改名成骨骼名
-5. 重复 3~4；每个网格会自动挂 Armature 修改器并父级到骨架
+3. 选中骨架，进入姿态模式点选一根骨骼；网格只要已经由骨架驱动（父级或 Armature 修改器），不必再同时选中
+4. 「顶点组」面板会显示当前骨骼和是否已绑定；点 **🔍 查找附近顶点组** 查看按距离排序的候选，再点对应「绑定」，或直接用 **⚡ 绑定最近**
+5. 绑定会合并权重并改名成骨骼名；点顶点组名称仍可进入权重绘制预览
 
 ## 项目结构
 
@@ -127,6 +127,12 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.25.9 — 骨骼绑定更方便
+- 姿态模式下「顶点组」面板显示当前骨骼、是否已绑定同名顶点组
+- 新增「🔍 查找附近顶点组」：按顶点到骨骼线段的加权平均距离排序，可直接点候选绑定
+- 新增「⚡ 绑定最近」：一键把最近的顶点组绑定到当前骨骼
+- 只选中骨架时，也会自动找到由它驱动的网格；顶点组面板同样会回退显示关联网格
 
 ### v3.25.8 — 移除顶点组里的 PMX 加载按钮
 - 移除「顶点组」面板的「📂 从PMX加载骨架」按钮，推荐用 MMD tools 导入骨架后，在「骨骼管理」里使用「📥 提取MMD骨架」
