@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.1
+3Dmigoto/XXMI Model Importer for Blender v3.26.2
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 1),
+    "version": (3, 26, 2),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7584,7 +7584,8 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         if bone:
             loop_box.label(text=f'骨骼 / Bone: {bone.name}', icon='BONE_DATA')
         else:
-            loop_box.label(text='在权重绘制中选中骨骼（需先选中骨架）', icon='INFO')
+            loop_box.label(text='选骨骼：骨架先进姿态模式，标题栏切到「骨骼选择」(3)', icon='INFO')
+            loop_box.label(text='Alt+LMB 或 Shift+Ctrl+LMB 点骨骼（骨架开启 In Front）', icon='INFO')
         if active_vg and bone:
             row = loop_box.row(align=True)
             row.scale_y = 1.3

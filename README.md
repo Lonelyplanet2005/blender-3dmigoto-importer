@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.1-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.2-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -98,7 +98,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 1. 导入 MOD；用 MMD tools 导入 PMX 骨架，选中骨架后在侧栏「骨骼管理」→ **📥 提取MMD骨架**
 2. 保持骨架选中，再选中网格进入 **权重绘制模式**；在「顶点组」列表里点一个顶点组名称，该组会高亮并显示权重
-3. 直接在权重绘制模式里点选一根骨骼（面板顶部会显示当前顶点组和当前骨骼）
+3. 在权重绘制模式下选骨骼：骨架保持 **姿态模式**，3D 视图标题栏切到 **骨骼选择**（快捷键 `3`），用 `Alt+LMB` 或 `Shift+Ctrl+LMB` 点骨骼；建议给骨架开启 **In Front / 在前面**，若仍选不中请确认「编辑 → 锁定物体模式」没有勾选
 4. 点 **🔗 绑定当前顶点组到当前骨骼**：权重合并并改名成骨骼名，保持在权重绘制模式并自动选中合并后的顶点组
 5. 再点下一个顶点组和骨骼，重复 3~4 即可连续绑定
 
@@ -129,6 +129,10 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.2 — 权重绘制选骨骼提示
+- 顶点组面板和 README 补充权重绘制模式的骨骼选择方法：选「骨骼选择」模式，用 Alt+LMB / Shift+Ctrl+LMB 点骨骼
+- 提示开启骨架 In Front、关闭「锁定物体模式」，并说明权重绘制一次只能选一根骨骼
 
 ### v3.26.1 — 权重绘制模式直接绑定
 - 去掉「去姿态模式选骨骼」流程：在权重绘制模式里选中骨架和骨骼后，直接点「🔗 绑定当前顶点组到当前骨骼」
