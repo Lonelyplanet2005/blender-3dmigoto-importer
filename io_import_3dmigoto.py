@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.2
+3Dmigoto/XXMI Model Importer for Blender v3.25.3
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 2),
+    "version": (3, 25, 3),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -25,6 +25,7 @@ import bpy.utils.previews
 import bmesh
 import struct
 import os
+import math
 import re
 from bpy_extras.io_utils import ImportHelper
 from bpy.props import StringProperty, BoolProperty
@@ -62,15 +63,15 @@ def read_positions(filepath, stride=40, mirror_x=False, mirror_y=False, mirror_z
     if scale != 1.0:
         positions *= np.float32(scale)
 
-    # Apply rotation if needed
+    # Apply rotation if needed (Euler XYZ: R = Rz @ Ry @ Rx)
     if rot_x != 0 or rot_y != 0 or rot_z != 0:
         cx, sx = math.cos(rot_x), math.sin(rot_x)
         cy, sy = math.cos(rot_y), math.sin(rot_y)
         cz, sz = math.cos(rot_z), math.sin(rot_z)
         rot = np.array([
-            [cx*cy, cx*sy*sz - sx*cz, cx*sy*cz + sx*sz],
-            [sx*cy, sx*sy*sz + cx*cz, sx*sy*cz - cx*sz],
-            [-sy,   cy*sz,             cy*cz]
+            [cz*cy, cz*sy*sx - sz*cx, cz*sy*cx + sz*sx],
+            [sz*cy, sz*sy*sx + cz*cx, sz*sy*cx - cz*sx],
+            [-sy,   cy*sx,            cy*cx]
         ], dtype=np.float32)
         positions = positions @ rot.T
 
@@ -3791,10 +3792,15 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
     mirror_x: BoolProperty(name="镜像 X 轴 / Mirror X", default=False)
     mirror_y: BoolProperty(name="镜像 Y 轴 / Mirror Y", default=False)
     mirror_z: BoolProperty(name="镜像 Z 轴 / Mirror Z", default=False)
-    flip_normals: BoolProperty(name="翻转面朝向 / Flip Normals", default=True, description="Reverse face winding to fix inverted normals (default on for WW/EF models)")
+    flip_normals: BoolProperty(name="翻转面朝向 / Flip Normals", default=False, description="Reverse face winding to fix inverted normals (for WW/EF models imported upside-down)")
     rot_x: bpy.props.FloatProperty(name="X 旋转 / Rotate X", default=0, min=-360, max=360, step=10, subtype='ANGLE', unit='ROTATION')
     rot_y: bpy.props.FloatProperty(name="Y 旋转 / Rotate Y", default=0, min=-360, max=360, step=10, subtype='ANGLE', unit='ROTATION')
     rot_z: bpy.props.FloatProperty(name="Z 旋转 / Rotate Z", default=0, min=-360, max=360, step=10, subtype='ANGLE', unit='ROTATION')
+    auto_upright: BoolProperty(
+        name="自动摆正 / Auto Upright",
+        description="原神/崩铁模型默认绕 X 轴 +90° 摆正为 Z 轴向上，并让脚底落在 XY 平面上 / Rotate Genshin/Star Rail Y-up models upright onto the XY plane",
+        default=True,
+    )
     split_parts: BoolProperty(name="分离部件 / Split Into Parts", default=True)
     load_textures: BoolProperty(name="加载贴图 / Load Textures", default=True)
     load_special_textures: BoolProperty(name="启用特殊贴图 / Enable Special Textures", default=True,
@@ -3982,6 +3988,9 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                 game_fmt = 'sr'
             elif 'commandlist\\zzmiv1\\' in ini_content or 'commandlist/zzmiv1/' in ini_content:
                 game_fmt = 'zzz'
+            elif ('resource\\gimi\\' in ini_content or 'resource/gimi/' in ini_content
+                  or 'commandlist\\gimi\\' in ini_content or 'commandlist/gimi/' in ini_content):
+                game_fmt = 'gi'
             elif 'resource\\srmi\\' in ini_content or 'resource/srmi/' in ini_content:
                 game_fmt = 'sr'
             elif 'resourcepositionbuffer' in ini_content and 'resourcetexcoordbuffer' in ini_content:
@@ -3990,8 +3999,16 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                 game_fmt = 'ef'
             print(f"  [Migoto] Game format: {game_fmt}")
 
+        # Genshin / Star Rail dumps are Y-up. Rotate them into Blender's
+        # Z-up space by default so characters stand on the XY plane instead
+        # of lying on their back. Output from other games is already Z-up.
+        upright_rot_x = math.pi / 2.0 if (
+            self.auto_upright and game_fmt in ('gi', 'sr')) else 0.0
+        if upright_rot_x:
+            print("  [Migoto] Auto upright: +90° around X (Y-up -> Z-up)")
+
         # Load mesh data per IB
-        mesh_data = load_mesh_data(resolved, draw_calls, mirror_x=self.mirror_x, mirror_y=self.mirror_y, mirror_z=self.mirror_z, rot_x=self.rot_x, rot_y=self.rot_y, rot_z=self.rot_z, uv_format=self.uv_format, game_format=game_fmt, scale=1.0, ini_path=ini_path)
+        mesh_data = load_mesh_data(resolved, draw_calls, mirror_x=self.mirror_x, mirror_y=self.mirror_y, mirror_z=self.mirror_z, rot_x=self.rot_x + upright_rot_x, rot_y=self.rot_y, rot_z=self.rot_z, uv_format=self.uv_format, game_format=game_fmt, scale=1.0, ini_path=ini_path)
 
         # --- Auto-scale & effective scale ---
         # Game-specific default scales (game engine coordinate units -> Blender meters)
@@ -4031,6 +4048,21 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                 if _md.get('positions'):
                     _md['positions'] = [(x * effective_scale, y * effective_scale, z * effective_scale) for x, y, z in _md['positions']]
             print(f"  [Migoto] Applied scale: {effective_scale:.6f}")
+
+        # Put the lowest point of the whole MOD on Z=0 (feet on the XY
+        # plane) in one shared offset so split parts stay aligned.
+        if upright_rot_x:
+            heights = [p[2] for _md in mesh_data.values()
+                       for p in (_md.get('positions') or [])]
+            if heights:
+                ground_shift = -min(heights)
+                if abs(ground_shift) > 1e-6:
+                    for _md in mesh_data.values():
+                        if _md.get('positions'):
+                            _md['positions'] = [
+                                (x, y, z + ground_shift)
+                                for x, y, z in _md['positions']]
+                    print(f"  [Migoto] Auto ground: feet on XY plane (Z shift {ground_shift:.6f})")
 
         print(f"  [Migoto] Mesh data loaded: {len(mesh_data)} IBs")
 

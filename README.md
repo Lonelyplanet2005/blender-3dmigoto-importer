@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.25.2-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.25.3-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -28,7 +28,8 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 ### 导入
 - 直接导入 `.ini`（自动解析 `.buf` / `.ib` / `.dds`），支持 ZIP / RAR / 7z 与文件夹
 - 游戏格式自动检测或手动指定；自动缩放（包围盒 → 约 1.7m 人形高度）、手动缩放、旋转/镜像
-- 按 draw call 自动拆分部件；「翻转面朝向」修复 WW/EF 法线
+- 按 draw call 自动拆分部件；「翻转面朝向」默认关闭（WW/EF 法线不对时可手动开启）
+- 原神 / 崩铁模型默认自动摆正为 Z 轴向上、脚底落在 XY 平面上（其他游戏保持原坐标）
 - GIMI 拆分部件按完整资源名配对 Position / Texcoord / Blend，不再把第一个顶点流套给所有部件；缺少显式 `ib` 时使用同名打包 IB
 
 ### 贴图
@@ -86,8 +87,9 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 |------|------|------|
 | 游戏 / Game | 影响 UV 解析与缩放 | 自动检测 |
 | 镜像 X/Y/Z | 翻转模型 | 关 |
-| 翻转面朝向 | 反转法线（修复 WW/EF） | 开 |
-| X/Y/Z 旋转 | 手动旋转角度 | 0° |
+| 翻转面朝向 | 反转面绕序（修复 WW/EF 法线） | 关 |
+| 自动摆正 | 原神/崩铁自动绕 X 轴 +90° 转为 Z 轴向上，并让脚底落在 XY 平面 | 开 |
+| X/Y/Z 旋转 | 手动附加旋转角度 | 0° |
 | 缩放比例 / 自动缩放 | 手动倍数 / 按包围盒估算 | 1.0 / 关 |
 | 分离部件 | 每个 draw call 独立对象 | 开 |
 | 启用特殊贴图 | 按分类挂载 Normal/Light/Mask/FX | 开 |
@@ -126,6 +128,12 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.25.3 — 导入朝向默认值
+- 「翻转面朝向」默认值改为关闭
+- 原神 / 崩铁 MOD 默认自动摆正：原始 Y-up 坐标绕 X 轴 +90° 转为 Z-up，脚底统一落在 XY 平面
+- 修复「X 旋转」「Z 旋转」实际旋转轴互换的问题
+- 游戏格式自动检测补充 GIMI（原神）识别
 
 ### v3.25.x — 权重与终末地修复
 - v3.25.2 GIMI 多部件模型修复：按部件名绑定各自的顶点/UV/权重流，恢复打包的同名 IB；根骨骼 0 号权重不再丢失或错位；按完整后缀匹配 BodyA/B/C、HeadA/B 的贴图
