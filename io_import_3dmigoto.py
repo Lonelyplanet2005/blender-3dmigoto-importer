@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.9
+3Dmigoto/XXMI Model Importer for Blender v3.26.0
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 9),
+    "version": (3, 26, 0),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -6551,6 +6551,7 @@ class MIGOTO_OT_bind_group_to_bone(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     group_name: bpy.props.StringProperty()
+    mesh_name: bpy.props.StringProperty(default='')
 
     def execute(self, context):
         import json
@@ -6563,7 +6564,11 @@ class MIGOTO_OT_bind_group_to_bone(bpy.types.Operator):
         if not bone:
             self.report({'ERROR'}, '骨架里没有激活的骨骼（在姿态模式/编辑模式点一根骨骼）')
             return {'CANCELLED'}
-        meshes = _meshes_for_binding(context, arm)
+        if self.mesh_name:
+            mesh_obj = bpy.data.objects.get(self.mesh_name)
+            meshes = [mesh_obj] if mesh_obj and mesh_obj.type == 'MESH' else []
+        else:
+            meshes = _meshes_for_binding(context, arm)
         if not meshes:
             self.report({'ERROR'}, '请先选中网格对象，或让网格由该骨架驱动')
             return {'CANCELLED'}
@@ -6614,6 +6619,10 @@ class MIGOTO_OT_bind_group_to_bone(bpy.types.Operator):
             return {'CANCELLED'}
         if hasattr(context.scene, 'migoto_group_candidates'):
             context.scene.migoto_group_candidates.clear()
+        if getattr(context.scene, 'migoto_pending_group', '') == self.group_name:
+            context.scene.migoto_pending_group = ''
+            context.scene.migoto_pending_mesh = ''
+            context.scene.migoto_pending_armature = ''
         self.report({'INFO'}, f'{self.group_name} -> {bone.name}（合并权重 {total_moved} 个顶点）')
         return {'FINISHED'}
 
@@ -6684,6 +6693,118 @@ class MIGOTO_OT_bind_nearest_group(bpy.types.Operator):
         if 'FINISHED' in res:
             self.report({'INFO'}, f'已将最近顶点组 {group_name} 绑定到 {bone.name}')
         return res
+
+
+class MIGOTO_OT_pick_bone_for_group(bpy.types.Operator):
+    """保留当前顶点组，切换到骨架姿态模式选骨骼 / Keep the current vertex group and enter Pose Mode"""
+    bl_idname = "migoto.pick_bone_for_group"
+    bl_label = "去姿态模式选骨骼 / Pick Bone in Pose Mode"
+    bl_options = {'REGISTER'}
+
+    group_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            obj = next((o for o in context.selected_objects if o.type == 'MESH'), None)
+        if not obj:
+            self.report({'ERROR'}, '请先选中网格对象')
+            return {'CANCELLED'}
+        vg = obj.vertex_groups.get(self.group_name) if self.group_name else None
+        if vg is None:
+            vg = obj.vertex_groups.active
+        if vg is None:
+            self.report({'ERROR'}, '请先在顶点组列表里选中一个组')
+            return {'CANCELLED'}
+
+        arm = _active_armature(context)
+        if arm is None:
+            for mod in obj.modifiers:
+                if mod.type == 'ARMATURE' and mod.object is not None:
+                    arm = mod.object
+                    break
+        if arm is None and obj.parent is not None and obj.parent.type == 'ARMATURE':
+            arm = obj.parent
+        if arm is None:
+            self.report({'ERROR'}, '请先选中一个骨架（或让网格由骨架驱动）')
+            return {'CANCELLED'}
+
+        scene = context.scene
+        scene.migoto_pending_group = vg.name
+        scene.migoto_pending_mesh = obj.name
+        scene.migoto_pending_armature = arm.name
+        obj.vertex_groups.active_index = vg.index
+
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        arm.select_set(True)
+        context.view_layer.objects.active = arm
+        bpy.ops.object.mode_set(mode='POSE')
+        self.report({'INFO'}, f'顶点组“{vg.name}”：选中骨骼后点“绑定并回权重模式”')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_bind_pending_and_weight(bpy.types.Operator):
+    """把待绑定顶点组绑定到当前骨骼，再回到权重绘制模式 / Bind pending group and return to Weight Paint"""
+    bl_idname = "migoto.bind_pending_and_weight"
+    bl_label = "绑定并回权重模式 / Bind & View Weights"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        scene = context.scene
+        group_name = scene.migoto_pending_group
+        mesh_name = scene.migoto_pending_mesh
+        mesh_obj = bpy.data.objects.get(mesh_name) if mesh_name else None
+        if not group_name or mesh_obj is None or mesh_obj.type != 'MESH':
+            self.report({'ERROR'}, '没有待绑定的顶点组；请先选中顶点组并点“去姿态模式选骨骼”')
+            return {'CANCELLED'}
+        if not mesh_obj.vertex_groups.get(group_name):
+            self.report({'ERROR'}, f'顶点组 {group_name} 不存在（可能已经绑定或改名）')
+            return {'CANCELLED'}
+        arm = _active_armature(context)
+        if not arm:
+            arm = bpy.data.objects.get(scene.migoto_pending_armature)
+        if not arm or arm.type != 'ARMATURE':
+            self.report({'ERROR'}, '请先选中骨架')
+            return {'CANCELLED'}
+        bone = arm.data.bones.active
+        if not bone:
+            self.report({'ERROR'}, '请先在姿态模式里选中一根骨骼')
+            return {'CANCELLED'}
+        bone_name = bone.name
+
+        res = bpy.ops.migoto.bind_group_to_bone(group_name=group_name, mesh_name=mesh_name)
+        if 'FINISHED' not in res:
+            return {'CANCELLED'}
+
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        arm.select_set(True)
+        mesh_obj.select_set(True)
+        context.view_layer.objects.active = mesh_obj
+        bpy.ops.object.mode_set(mode='WEIGHT_PAINT')
+        new_vg = mesh_obj.vertex_groups.get(bone_name)
+        if new_vg is not None:
+            mesh_obj.vertex_groups.active_index = new_vg.index
+        scene.migoto_pending_group = ''
+        scene.migoto_pending_mesh = ''
+        scene.migoto_pending_armature = ''
+        self.report({'INFO'}, f'已绑定 {group_name} -> {bone_name}，继续在权重模式选择下一个顶点组')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_clear_pending_group(bpy.types.Operator):
+    """取消待绑定顶点组 / Clear the pending vertex group"""
+    bl_idname = "migoto.clear_pending_group"
+    bl_label = "取消 / Clear"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        scene = context.scene
+        scene.migoto_pending_group = ''
+        scene.migoto_pending_mesh = ''
+        scene.migoto_pending_armature = ''
+        return {'FINISHED'}
 
 
 class MIGOTO_OT_generate_skeleton(bpy.types.Operator):
@@ -7511,6 +7632,20 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         row.operator('migoto.generate_skeleton', text='⚡ 生成骨骼(实验性)', icon='ARMATURE_DATA')
         layout.separator()
 
+        # Flow: view group weights → pick bone in Pose Mode → bind → back to weights
+        scene = context.scene
+        if scene.migoto_pending_group and context.mode == 'POSE':
+            pbox = layout.box()
+            pbox.label(text='待绑定 / Pending Bind', icon='LINKED')
+            pbox.label(text=f'顶点组: {scene.migoto_pending_group}', icon='GROUP_VERTEX')
+            pbox.label(text=f'网格: {scene.migoto_pending_mesh}', icon='MESH_DATA')
+            row = pbox.row(align=True)
+            row.scale_y = 1.35
+            row.operator('migoto.bind_pending_and_weight',
+                         text='🔗 绑定并回权重模式 / Bind & View Weights', icon='LINKED')
+            row.operator('migoto.clear_pending_group', text='', icon='X')
+            layout.separator()
+
         # Show exit button if in weight paint mode
         if context.mode == 'PAINT_WEIGHT':
             row = layout.row()
@@ -7529,6 +7664,24 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         if not mesh_obj.vertex_groups:
             layout.label(text='无顶点组 / No vertex groups')
             return
+
+        # Quick loop: current group weights → Pose Mode bone pick
+        loop_box = layout.box()
+        loop_box.label(text='权重 ↔ 骨骼快速绑定 / Weight → Bone', icon='LINKED')
+        active_vg = mesh_obj.vertex_groups.active
+        if active_vg:
+            loop_box.label(text=f'当前顶点组 / Group: {active_vg.name}', icon='GROUP_VERTEX')
+            if context.mode == 'PAINT_WEIGHT':
+                loop_box.label(text='正在显示该顶点组的权重', icon='INFO')
+            else:
+                loop_box.label(text='点下方列表中的顶点组名可显示权重', icon='INFO')
+            row = loop_box.row(align=True)
+            row.scale_y = 1.3
+            op = row.operator('migoto.pick_bone_for_group',
+                              text='🦴 去姿态模式选骨骼 / Pick Bone', icon='BONE_DATA')
+            op.group_name = active_vg.name
+        else:
+            loop_box.label(text='先在下面选中一个顶点组', icon='INFO')
 
         # Currently active bone (click a bone in the armature, then bind groups)
         bone = arm.data.bones.active if arm else None
@@ -7637,6 +7790,9 @@ classes = (
     MIGOTO_OT_bind_group_to_bone,
     MIGOTO_OT_find_group_candidates,
     MIGOTO_OT_bind_nearest_group,
+    MIGOTO_OT_pick_bone_for_group,
+    MIGOTO_OT_bind_pending_and_weight,
+    MIGOTO_OT_clear_pending_group,
     MIGOTO_OT_bind_bone_to_group,
     MIGOTO_OT_bind_selected_bone,
     MIGOTO_OT_auto_bind_by_position,
@@ -7668,6 +7824,9 @@ def register():
     bpy.types.Scene.migoto_group_candidates = bpy.props.CollectionProperty(type=MIGOTO_PG_group_candidate)
     bpy.types.Scene.migoto_candidate_bone = bpy.props.StringProperty(default='')
     bpy.types.Scene.migoto_candidate_armature = bpy.props.StringProperty(default='')
+    bpy.types.Scene.migoto_pending_group = bpy.props.StringProperty(default='')
+    bpy.types.Scene.migoto_pending_mesh = bpy.props.StringProperty(default='')
+    bpy.types.Scene.migoto_pending_armature = bpy.props.StringProperty(default='')
 
 
 def unregister():
@@ -7686,6 +7845,9 @@ def unregister():
     del bpy.types.Scene.migoto_group_candidates
     del bpy.types.Scene.migoto_candidate_bone
     del bpy.types.Scene.migoto_candidate_armature
+    del bpy.types.Scene.migoto_pending_group
+    del bpy.types.Scene.migoto_pending_mesh
+    del bpy.types.Scene.migoto_pending_armature
     # Clean up preview collections
     for pcoll in _preview_collections.values():
         bpy.utils.previews.remove(pcoll)
