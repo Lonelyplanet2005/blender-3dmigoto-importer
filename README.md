@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.0-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.1-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -97,10 +97,10 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 ### 绑 MMD 骨架（推荐流程）
 
 1. 导入 MOD；用 MMD tools 导入 PMX 骨架，选中骨架后在侧栏「骨骼管理」→ **📥 提取MMD骨架**
-2. 打开「顶点组」面板，点列表里的一个顶点组名称，进入权重绘制并显示该组权重
-3. 点 **🦴 去姿态模式选骨骼**，在姿态模式点选一根骨骼
-4. 点 **🔗 绑定并回权重模式**：顶点组会合并权重并改名成骨骼名，然后自动回到权重绘制显示合并后的权重
-5. 在列表中再点下一个顶点组，重复 3~4 即可连续绑定
+2. 保持骨架选中，再选中网格进入 **权重绘制模式**；在「顶点组」列表里点一个顶点组名称，该组会高亮并显示权重
+3. 直接在权重绘制模式里点选一根骨骼（面板顶部会显示当前顶点组和当前骨骼）
+4. 点 **🔗 绑定当前顶点组到当前骨骼**：权重合并并改名成骨骼名，保持在权重绘制模式并自动选中合并后的顶点组
+5. 再点下一个顶点组和骨骼，重复 3~4 即可连续绑定
 
 > 姿态模式下也可以使用「🔍 查找附近顶点组 / ⚡ 绑定最近」作为辅助。
 
@@ -129,6 +129,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.1 — 权重绘制模式直接绑定
+- 去掉「去姿态模式选骨骼」流程：在权重绘制模式里选中骨架和骨骼后，直接点「🔗 绑定当前顶点组到当前骨骼」
+- 绑定后保持权重绘制模式，并自动选中合并后的顶点组
+- 顶点组列表当前选中的组现在有明显的按下高亮效果
 
 ### v3.26.0 — 权重 ↔ 骨骼循环绑定
 - 新增「🦴 去姿态模式选骨骼」：保留当前顶点组，自动切到骨架姿态模式选骨骼
