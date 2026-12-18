@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.2
+3Dmigoto/XXMI Model Importer for Blender v3.26.3
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 2),
+    "version": (3, 26, 3),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -6097,11 +6097,34 @@ class MIGOTO_OT_show_vertex_weight(bpy.types.Operator):
             return {'CANCELLED'}
         obj.vertex_groups.active_index = vg.index
 
-        # Make the mesh active, then enter weight paint mode to visualize weights
-        bpy.context.view_layer.objects.active = obj
-        bpy.ops.object.mode_set(mode='WEIGHT_PAINT')
+        # Make the mesh active, then enter weight paint mode to visualize weights.
+        # Keep the armature in Pose Mode as well, otherwise bones are drawn as
+        # unselectable outlines instead of the volumetric pose bones.
+        _weight_paint_with_pose(context, obj)
 
         self.report({'INFO'}, f'显示权重: {self.group_name}')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_prepare_pose_selection(bpy.types.Operator):
+    """让骨架进入姿态模式，网格保持权重绘制 / Put armature in Pose Mode and keep Weight Paint"""
+    bl_idname = "migoto.prepare_pose_selection"
+    bl_label = "准备骨骼选择 / Prepare Bone Selection"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        obj = context.active_object
+        if not obj or obj.type != 'MESH':
+            obj = next((o for o in context.selected_objects if o.type == 'MESH'), None)
+        if not obj:
+            self.report({'ERROR'}, '请先选中网格对象')
+            return {'CANCELLED'}
+        arm = _armature_for_mesh(context, obj)
+        if arm is None:
+            self.report({'ERROR'}, '没有找到关联的骨架，请先选中骨架和网格')
+            return {'CANCELLED'}
+        _weight_paint_with_pose(context, obj, arm)
+        self.report({'INFO'}, f'骨架 {arm.name} 已进入姿态模式；现在可用 Alt+LMB 选骨骼')
         return {'FINISHED'}
 
 
@@ -6498,6 +6521,43 @@ def _meshes_for_binding(context, arm=None):
                 meshes.append(o)
                 seen.add(o.name)
     return meshes
+
+
+def _armature_for_mesh(context, mesh_obj):
+    """Armature driving a mesh (selected armature first, then modifiers/parent)."""
+    arm = _active_armature(context)
+    if arm is None:
+        for mod in mesh_obj.modifiers:
+            if mod.type == 'ARMATURE' and mod.object is not None:
+                arm = mod.object
+                break
+    if arm is None and mesh_obj.parent is not None and mesh_obj.parent.type == 'ARMATURE':
+        arm = mesh_obj.parent
+    return arm
+
+
+def _weight_paint_with_pose(context, mesh_obj, arm=None):
+    """Keep the mesh in Weight Paint and make its armature stay in Pose Mode.
+
+    Blender only shows the selectable, volumetric pose bones while the armature
+    is in Pose Mode. Switching the active object to the mesh for Weight Paint
+    can leave the armature in Object Mode, where its bones are just outlines.
+    """
+    if arm is None:
+        arm = _armature_for_mesh(context, mesh_obj)
+    if context.view_layer.objects.active != mesh_obj:
+        context.view_layer.objects.active = mesh_obj
+    mesh_obj.select_set(True)
+    if mesh_obj.mode != 'WEIGHT_PAINT':
+        bpy.ops.object.mode_set(mode='WEIGHT_PAINT')
+    if arm is not None and arm.mode != 'POSE':
+        arm.select_set(True)
+        context.view_layer.objects.active = arm
+        if arm.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        bpy.ops.object.mode_set(mode='POSE')
+        context.view_layer.objects.active = mesh_obj
+    return arm
 
 
 def _collect_group_candidates(arm, bone, meshes, limit=10):
@@ -7583,9 +7643,12 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             loop_box.label(text='先在下面列表选中一个顶点组', icon='INFO')
         if bone:
             loop_box.label(text=f'骨骼 / Bone: {bone.name}', icon='BONE_DATA')
+        elif arm is not None and arm.mode != 'POSE':
+            loop_box.label(text='骨架未在姿态模式：骨骼是描边且选不中', icon='INFO')
+            loop_box.operator('migoto.prepare_pose_selection',
+                              text='🦴 准备骨骼选择 / Prepare Bone Selection', icon='BONE_DATA')
         else:
-            loop_box.label(text='选骨骼：骨架先进姿态模式，标题栏切到「骨骼选择」(3)', icon='INFO')
-            loop_box.label(text='Alt+LMB 或 Shift+Ctrl+LMB 点骨骼（骨架开启 In Front）', icon='INFO')
+            loop_box.label(text='切换骨骼：标题栏选「骨骼选择」(3)，Alt+LMB 或 Shift+Ctrl+LMB', icon='INFO')
         if active_vg and bone:
             row = loop_box.row(align=True)
             row.scale_y = 1.3
@@ -7693,6 +7756,7 @@ classes = (
     MIGOTO_OT_load_game_toggles,
     MIGOTO_OT_rename_vertex_group,
     MIGOTO_OT_show_vertex_weight,
+    MIGOTO_OT_prepare_pose_selection,
     MIGOTO_OT_exit_weight_paint,
     MIGOTO_OT_generate_skeleton,
     MIGOTO_OT_load_skeleton_file,
