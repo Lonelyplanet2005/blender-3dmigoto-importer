@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.25.4-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.25.5-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -127,6 +127,10 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.25.5 — 自动检测修复
+- 游戏自动检测支持 INI 中没有 `GIMI` 路径标记的旧版原神 MOD（识别 GIMI 关键词、`vb1 = ...Blend` 写法和 `Resource\ZZMI\` 等命名空间）
+- 游戏完全无法识别时，按模型包围盒判断 Y-up 并自动摆正，不再依赖手动选择游戏
 
 ### v3.25.4 — 简化导入界面
 - 移除「自动摆正」开关，原神 / 崩铁 MOD 导入时始终自动摆正为 Z 轴向上、脚底落在 XY 平面

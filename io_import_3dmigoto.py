@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.25.4
+3Dmigoto/XXMI Model Importer for Blender v3.25.5
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 25, 4),
+    "version": (3, 25, 5),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -3782,6 +3782,47 @@ def cleanup_migoto_temp():
         pass
 
 
+_GIMI_VB1_BLEND_RE = re.compile(r'(?im)^\s*vb1\s*=\s*\S*blend\b')
+
+
+def detect_game_format_from_ini(ini_content):
+    """Detect the game preset from INI text ('auto' when nothing matches)."""
+    c = ini_content.lower()
+    # Explicit XXMI command-list markers.
+    if 'commandlist\\efmiv1\\' in c or 'commandlist/efmiv1/' in c:
+        return 'ef'
+    if 'commandlist\\wwmiv1\\' in c or 'commandlist/wwmiv1/' in c:
+        return 'ww'
+    if 'commandlist\\xhmiv1\\' in c or 'commandlist/xhmiv1/' in c:
+        return 'sr'
+    if 'commandlist\\zzmiv1\\' in c or 'commandlist/zzmiv1/' in c:
+        return 'zzz'
+    if ('resource\\gimi\\' in c or 'resource/gimi/' in c
+            or 'commandlist\\gimi\\' in c or 'commandlist/gimi/' in c):
+        return 'gi'
+    if 'resource\\srmi\\' in c or 'resource/srmi/' in c:
+        return 'sr'
+    if 'resource\\zzmi\\' in c or 'resource/zzmi/' in c:
+        return 'zzz'
+    if 'resourcepositionbuffer' in c and 'resourcetexcoordbuffer' in c:
+        return 'ww'
+    if 'component0_vb0' in c and 'meshes/' in c:
+        return 'ef'
+    # Generic fallbacks: many legacy GIMI INIs only mention "GIMI" in a
+    # trailing comment, or use GIMI's vb1 Blend layout without any marker.
+    if 'efmi' in c:
+        return 'ef'
+    if 'wwmi' in c:
+        return 'ww'
+    if 'srmi' in c:
+        return 'sr'
+    if 'zzmi' in c:
+        return 'zzz'
+    if 'gimi' in c or _GIMI_VB1_BLEND_RE.search(c):
+        return 'gi'
+    return 'auto'
+
+
 class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
     """Import 3Dmigoto/XXMI model"""
     bl_idname = "import_scene.migoto_model"
@@ -3973,25 +4014,9 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
             ini_content = ''
             try:
                 with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    ini_content = f.read().lower()
+                    ini_content = f.read()
             except Exception: pass
-            if 'commandlist\\efmiv1\\' in ini_content or 'commandlist/efmiv1/' in ini_content:
-                game_fmt = 'ef'
-            elif 'commandlist\\wwmiv1\\' in ini_content or 'commandlist/wwmiv1/' in ini_content:
-                game_fmt = 'ww'
-            elif 'commandlist\\xhmiv1\\' in ini_content or 'commandlist/xhmiv1/' in ini_content:
-                game_fmt = 'sr'
-            elif 'commandlist\\zzmiv1\\' in ini_content or 'commandlist/zzmiv1/' in ini_content:
-                game_fmt = 'zzz'
-            elif ('resource\\gimi\\' in ini_content or 'resource/gimi/' in ini_content
-                  or 'commandlist\\gimi\\' in ini_content or 'commandlist/gimi/' in ini_content):
-                game_fmt = 'gi'
-            elif 'resource\\srmi\\' in ini_content or 'resource/srmi/' in ini_content:
-                game_fmt = 'sr'
-            elif 'resourcepositionbuffer' in ini_content and 'resourcetexcoordbuffer' in ini_content:
-                game_fmt = 'ww'
-            elif 'component0_vb0' in ini_content and 'meshes/' in ini_content:
-                game_fmt = 'ef'
+            game_fmt = detect_game_format_from_ini(ini_content)
             print(f"  [Migoto] Game format: {game_fmt}")
 
         # Genshin / Star Rail dumps are Y-up. Rotate them into Blender's
@@ -4003,6 +4028,25 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
 
         # Load mesh data per IB
         mesh_data = load_mesh_data(resolved, draw_calls, mirror_x=self.mirror_x, mirror_y=self.mirror_y, mirror_z=self.mirror_z, rot_x=self.rot_x + upright_rot_x, rot_y=self.rot_y, rot_z=self.rot_z, uv_format=self.uv_format, game_format=game_fmt, scale=1.0, ini_path=ini_path)
+
+        # Last-resort upright check when the INI has no game marker at all:
+        # Y-up dumps are much taller on Y than on Z. Skip if the user already
+        # applied a manual rotation, to avoid double-rotating.
+        if (not upright_rot_x and game_fmt == 'auto'
+                and not (self.rot_x or self.rot_y or self.rot_z)):
+            raw = [p for _md in mesh_data.values()
+                   for p in (_md.get('positions') or [])]
+            if raw:
+                sx = max(p[0] for p in raw) - min(p[0] for p in raw)
+                sy = max(p[1] for p in raw) - min(p[1] for p in raw)
+                sz = max(p[2] for p in raw) - min(p[2] for p in raw)
+                if sy > sz * 1.25 and sy >= sx:
+                    for _md in mesh_data.values():
+                        if _md.get('positions'):
+                            _md['positions'] = [
+                                (x, -z, y) for x, y, z in _md['positions']]
+                    upright_rot_x = math.pi / 2.0
+                    print("  [Migoto] Auto upright: Y-up bounds detected (unknown game)")
 
         # --- Auto-scale & effective scale ---
         # Game-specific default scales (game engine coordinate units -> Blender meters)
