@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.9
+3Dmigoto/XXMI Model Importer for Blender v3.26.10
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 9),
+    "version": (3, 26, 10),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7011,6 +7011,7 @@ class MIGOTO_OT_bind_selected_bone(bpy.types.Operator):
         mod.object = arm
         # Set parent
         obj.parent = arm
+        obj.matrix_parent_inverse = arm.matrix_world.inverted()
         print(f"  [Migoto] Auto-parented {obj.name} to {arm.name}")
 
 
@@ -7039,9 +7040,10 @@ class MIGOTO_OT_auto_bind_by_position(bpy.types.Operator):
 
         mesh = obj.data
 
-        # Calculate vertex group centers
+        # Calculate vertex group centers in world space
         vg_centers = {}
         vg_weights = {}
+        mesh_world = obj.matrix_world
         for vi, vert in enumerate(mesh.vertices):
             for g in vert.groups:
                 if g.weight > 0.01:
@@ -7049,7 +7051,7 @@ class MIGOTO_OT_auto_bind_by_position(bpy.types.Operator):
                     if vg_idx not in vg_centers:
                         vg_centers[vg_idx] = [0.0, 0.0, 0.0]
                         vg_weights[vg_idx] = 0.0
-                    co = vert.co
+                    co = mesh_world @ vert.co
                     vg_centers[vg_idx][0] += co.x * g.weight
                     vg_centers[vg_idx][1] += co.y * g.weight
                     vg_centers[vg_idx][2] += co.z * g.weight
@@ -7061,15 +7063,16 @@ class MIGOTO_OT_auto_bind_by_position(bpy.types.Operator):
             if tw > 0:
                 vg_vectors[vg_idx] = mathutils.Vector((pos[0]/tw, pos[1]/tw, pos[2]/tw))
 
-        # Get bone centers (in world space, transform to mesh local space)
+        # Get bone centers in world space, so matching works even when the
+        # mesh and armature objects have different transforms.
         skipped = _skipped_bone_names(arm)
         bones = [b for b in arm.data.bones if b.name not in skipped]
         if skipped:
             print(f"  [Migoto] Auto Match: skipped {len(skipped)} masked bone(s)")
         bone_vectors = {}
-        arm_mat = arm.matrix_world.inverted() @ obj.matrix_world
+        arm_world = arm.matrix_world
         for bone in bones:
-            center = (bone.head_local + bone.tail_local) / 2
+            center = arm_world @ ((bone.head_local + bone.tail_local) / 2)
             bone_vectors[bone.name] = center
 
         # Match each vertex group to nearest bone
@@ -7099,6 +7102,7 @@ class MIGOTO_OT_auto_bind_by_position(bpy.types.Operator):
             mod = obj.modifiers.new(name='Armature', type='ARMATURE')
             mod.object = arm
             obj.parent = arm
+            obj.matrix_parent_inverse = arm.matrix_world.inverted()
             print(f"  [Migoto] Auto-parented {obj.name} to {arm.name}")
 
         self.report({'INFO'}, f'匹配 {matched} 个顶点组到骨骼')

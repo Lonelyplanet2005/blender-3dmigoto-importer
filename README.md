@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.9-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.10-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -149,6 +149,10 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.10 — 修复自动匹配后网格位移
+- 修复「自动匹配 / Auto Match」和「一键绑定」把网格设为骨架子级时缺少 `matrix_parent_inverse`，导致网格脱离原来的对齐位置或缩放
+- 自动匹配改为在世界坐标下比较顶点组与骨骼位置，网格和骨架物体变换不一致时也能正确匹配
 
 ### v3.26.9 — 保留 MMD 刚体与关节
 - 修复「提取MMD骨架」误删 MMD Tools 刚体/关节对象的问题（这些对象是带 `mmd_type=RIGID_BODY / JOINT` 的网格）
