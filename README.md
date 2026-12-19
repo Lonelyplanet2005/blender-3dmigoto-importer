@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.7-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.8-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -46,7 +46,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 - GIMI float32 权重保留有效的根骨骼 0 号，按整组连续槽位识别骨骼偏移，避免权重错位
 - **PMX 骨架加载**：直接读 PMX，按整个 MOD 包围盒自动缩放与脚底对齐（Y-up / Z-up 自动判断）
 - **点选绑定**：选中骨架里的一根骨骼 → 点顶点组右侧 🔗 → 权重合并并改名成骨骼名（多对一自动相加）
-- **骨骼屏蔽**：骨骼管理列表每根骨骼有眼睛按钮，屏蔽后「自动匹配」会跳过它；首次刷新会自动屏蔽非 Deform、IK、中心控制骨等常见运动辅助骨
+- **骨骼屏蔽**：骨骼管理列表每根骨骼有眼睛按钮，屏蔽后「自动匹配」会跳过它；点击「自动屏蔽辅助骨骼」按钮才会按规则屏蔽非 Deform、IK、中心控制骨等常见运动辅助骨（不会自动开启）
 - **选中同步**：在 3D 视图点选骨骼会自动滚动并高亮骨骼列表里的对应项
 - 从 MMD tools 已导入的模型提取骨架
 
@@ -131,6 +131,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.8 — 自动屏蔽改为手动
+- 刷新骨骼列表、自动匹配都不再自动屏蔽任何骨骼
+- 需要时点击「自动屏蔽辅助骨骼」按钮，按非 Deform / IK / 中心控制骨规则一次性屏蔽
+- 逐根骨骼的眼睛按钮和屏蔽状态保存继续保留
 
 ### v3.26.7 — 点击骨骼列表高亮 3D 骨骼
 - 点击骨骼管理列表里的骨骼行，会把该骨骼设为当前骨骼并选中对应的 pose bone，在 3D 视图高亮

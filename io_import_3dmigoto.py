@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.7
+3Dmigoto/XXMI Model Importer for Blender v3.26.8
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 7),
+    "version": (3, 26, 8),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7667,10 +7667,7 @@ def _save_skipped_bones(arm, names):
 
 def _skipped_bone_names(arm):
     names = _load_skipped_bones(arm)
-    if names is None:
-        names = _compute_default_skipped_bones(arm)
-        _save_skipped_bones(arm, names)
-    return set(names)
+    return set(names) if names is not None else set()
 
 
 _bone_sync_busy = False
