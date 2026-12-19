@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.11-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.12-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -98,7 +98,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 ### 绑 MMD 骨架（推荐流程）
 
-1. 导入 MOD；用 MMD tools 导入 PMX 骨架，选中骨架后在侧栏「骨骼管理」→ **📥 提取MMD骨架**（会弹出网格保留列表：默认勾选带形态键的网格，可手动勾选其它要保留的 MMD 网格）
+1. 导入 MOD；用 MMD tools 导入 PMX 骨架，选中骨架后在侧栏「骨骼管理」→ **📥 提取MMD骨架**（弹出网格保留列表：只显示当前骨架所属 MMD 模型的网格；默认勾选带形态键的网格，可手动勾选其它要保留的网格；点击网格名称会在 3D 视图高亮）
 2. 在「骨骼管理」点 **🔄 刷新骨骼列表**。列表里每根骨骼的眼睛按钮可切换**屏蔽**（被屏蔽的骨骼不参与「自动匹配」）；也可以点 **自动屏蔽辅助骨骼**，一次性屏蔽非 Deform、IK、中心控制骨等常见运动辅助骨。**该规则不会自动开启**，需要时手动点击。
 
 #### 方式一：自动匹配
@@ -149,6 +149,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.12 — 提取MMD骨架列表只显示当前模型
+- 提取列表和删除范围限定为当前骨架所属的 MMD 模型，不再混入其它模型的网格，也不会误删其它模型的网格
+- 网格名称可点击高亮：点击后在 3D 视图选中对应网格并显示描边，与右侧「保留」勾选分开
+- 记住最初选中的骨架，即使点击高亮改变了活动对象，执行提取仍基于正确的骨架
 
 ### v3.26.11 — 提取MMD骨架支持选择性保留网格
 - 「提取MMD骨架」现在弹出网格列表：默认勾选带形态键的网格（如脸部），可手动选择要保留的 MMD 网格；未勾选的 MMD 网格会被删除

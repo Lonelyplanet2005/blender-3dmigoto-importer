@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.11
+3Dmigoto/XXMI Model Importer for Blender v3.26.12
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 11),
+    "version": (3, 26, 12),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -4867,10 +4867,48 @@ class MIGOTO_PG_group_candidate(bpy.types.PropertyGroup):
     vertices: bpy.props.IntProperty(name="Weighted Vertices", default=0)
 
 
+_keep_popup_busy = False
+_extract_dialog_op = None
+
+
+def _highlight_mesh_in_view(context, mesh_name):
+    """Select a mesh object so it gets an outline highlight in the 3D view."""
+    if context is None:
+        return
+    obj = bpy.data.objects.get(mesh_name)
+    if obj is None or obj.type != 'MESH':
+        return
+    try:
+        view_layer = context.view_layer
+        for other in view_layer.objects:
+            if other.select_get():
+                other.select_set(False)
+        obj.select_set(True)
+        view_layer.objects.active = obj
+    except Exception:
+        pass
+
+
+def _on_keep_item_preview_update(self, context):
+    if _keep_popup_busy or not self.preview:
+        return
+    try:
+        op = _extract_dialog_op
+        if op is not None:
+            for item in op.keep_items:
+                if item.name != self.name and item.preview:
+                    item.preview = False
+    except Exception:
+        pass
+    _highlight_mesh_in_view(context, self.name)
+
+
 class MIGOTO_PG_keep_mesh_item(bpy.types.PropertyGroup):
     """提取 MMD 骨架时可选择保留的网格"""
     name: bpy.props.StringProperty(name="网格 / Mesh")
     keep: bpy.props.BoolProperty(name="保留 / Keep", default=False)
+    preview: bpy.props.BoolProperty(name="高亮 / Preview", default=False,
+                                    update=_on_keep_item_preview_update)
     shape_keys: bpy.props.IntProperty(name="形态键数", default=0)
 
 
@@ -7026,6 +7064,26 @@ class MIGOTO_OT_auto_bind_by_position(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _mmd_model_meshes_for_armature(arm):
+    """Meshes that belong to the same MMD model/root as the armature."""
+    root = arm
+    while root is not None and getattr(root, 'mmd_type', '') != 'ROOT':
+        root = root.parent
+    meshes = []
+    if root is not None:
+        for obj in [root] + list(root.children_recursive):
+            if obj.type == 'MESH' and getattr(obj, 'mmd_type', 'NONE') in ('', 'NONE'):
+                meshes.append(obj)
+        return meshes
+    # Fallback for non-MMD-parented armatures: meshes driven by this armature.
+    for obj in bpy.data.objects:
+        if obj.type != 'MESH' or getattr(obj, 'mmd_type', 'NONE') not in ('', 'NONE'):
+            continue
+        if obj.parent == arm or any(m.type == 'ARMATURE' and m.object == arm for m in obj.modifiers):
+            meshes.append(obj)
+    return meshes
+
+
 class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
     """从MMD tools导入的模型中提取骨架(先用MMD tools导入PMX,再点此按钮) / Extract skeleton from MMD-imported model"""
     bl_idname = "migoto.import_pmx_skeleton"
@@ -7033,62 +7091,80 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     keep_items: bpy.props.CollectionProperty(type=MIGOTO_PG_keep_mesh_item)
+    armature_name: bpy.props.StringProperty(default='')
 
-    def _fill_keep_items(self, context):
-        self.keep_items.clear()
-        mod_mesh_names = set()
-        for coll in bpy.data.collections:
-            if 'migoto_ini_dir' in coll:
-                for obj in coll.objects:
-                    if obj.type == 'MESH':
-                        mod_mesh_names.add(obj.name)
-        for obj in bpy.data.objects:
-            if obj.type != 'MESH' or obj.name in mod_mesh_names:
-                continue
-            if getattr(obj, 'mmd_type', 'NONE') not in ('', 'NONE'):
-                continue
-            n_shapes = 0
-            if obj.data.shape_keys:
-                n_shapes = max(0, len(obj.data.shape_keys.key_blocks) - 1)
-            item = self.keep_items.add()
-            item.name = obj.name
-            item.shape_keys = n_shapes
-            item.keep = n_shapes > 0
+    def _pick_armature(self, context):
+        arm = bpy.data.objects.get(self.armature_name) if self.armature_name else None
+        if arm is not None and arm.type == 'ARMATURE':
+            return arm
+        if context.active_object and context.active_object.type == 'ARMATURE':
+            return context.active_object
+        for obj in context.selected_objects:
+            if obj.type == 'ARMATURE':
+                return obj
+        armatures = [obj for obj in bpy.data.objects if obj.type == 'ARMATURE']
+        return armatures[-1] if armatures else None
+
+    def _fill_keep_items(self, context, arm):
+        global _keep_popup_busy
+        _keep_popup_busy = True
+        try:
+            self.keep_items.clear()
+            mod_mesh_names = set()
+            for coll in bpy.data.collections:
+                if 'migoto_ini_dir' in coll:
+                    for obj in coll.objects:
+                        if obj.type == 'MESH':
+                            mod_mesh_names.add(obj.name)
+            for obj in _mmd_model_meshes_for_armature(arm):
+                if obj.name in mod_mesh_names:
+                    continue
+                n_shapes = 0
+                if obj.data.shape_keys:
+                    n_shapes = max(0, len(obj.data.shape_keys.key_blocks) - 1)
+                item = self.keep_items.add()
+                item.name = obj.name
+                item.shape_keys = n_shapes
+                item.keep = n_shapes > 0
+        finally:
+            _keep_popup_busy = False
 
     def invoke(self, context, event):
-        self._fill_keep_items(context)
-        return context.window_manager.invoke_props_dialog(self, width=460)
+        global _extract_dialog_op
+        arm = self._pick_armature(context)
+        if arm is None:
+            self.report({'ERROR'}, '场景中没有骨架,请先用MMD tools导入PMX')
+            return {'CANCELLED'}
+        self.armature_name = arm.name
+        _extract_dialog_op = self
+        self._fill_keep_items(context, arm)
+        return context.window_manager.invoke_props_dialog(self, width=480)
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text='勾选要保留的 MMD 网格（未勾选的会被删除）:', icon='MESH_DATA')
+        layout.label(text='点击网格名称可在 3D 视图高亮；勾选「保留」的网格不会被删除:', icon='MESH_DATA')
         if not self.keep_items:
-            layout.label(text='没有可选择的 MMD 网格', icon='INFO')
+            layout.label(text='该骨架的 MMD 模型里没有可选择的网格', icon='INFO')
             return
         col = layout.column(align=True)
         for item in self.keep_items:
+            row = col.row(align=True)
             text = item.name
             if item.shape_keys:
                 text += f'  [形态键 {item.shape_keys}]'
-            col.prop(item, 'keep', text=text)
+            row.prop(item, 'preview', text=text, toggle=True)
+            row.prop(item, 'keep', text='保留', toggle=True)
         layout.label(text='带形态键的网格默认勾选保留，可以手动改选', icon='SHAPEKEY_DATA')
 
     def execute(self, context):
-        # Find all armatures in scene
-        armatures = [obj for obj in bpy.data.objects if obj.type == 'ARMATURE']
-        if not armatures:
+        global _extract_dialog_op
+        arm = self._pick_armature(context)
+        if arm is None:
             self.report({'ERROR'}, '场景中没有骨架,请先用MMD tools导入PMX')
             return {'CANCELLED'}
 
-        # Use active object if it's an armature, otherwise use the last one
-        arm = None
-        if context.active_object and context.active_object.type == 'ARMATURE':
-            arm = context.active_object
-        else:
-            arm = armatures[-1]
-
         if not self.keep_items:
-            self._fill_keep_items(context)
+            self._fill_keep_items(context, arm)
         keep_names = {it.name for it in self.keep_items if it.keep}
 
         # Collect MOD mesh names (from migoto collections) - don't delete these
@@ -7099,30 +7175,27 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
                     if obj.type == 'MESH':
                         mod_mesh_names.add(obj.name)
 
-        # Delete non-MOD meshes unless the user kept them in the dialog.
-        # MMD Tools stores rigid bodies and joints as MESH objects with
-        # mmd_type = RIGID_BODY / JOINT, so keep those physics objects.
+        # Only touch meshes of the MMD model that owns the selected armature.
+        # Unchecked meshes are deleted; physics objects (mmd_type != NONE) are
+        # not part of this list and stay untouched.
         deleted = 0
-        preserved = 0
         kept = 0
-        for obj in list(bpy.data.objects):
-            if obj.type == 'MESH' and obj.name not in mod_mesh_names:
-                mmd_type = getattr(obj, 'mmd_type', 'NONE')
-                if mmd_type not in ('', 'NONE'):
-                    preserved += 1
-                    continue
-                if obj.name in keep_names:
-                    kept += 1
-                    continue
-                bpy.data.objects.remove(obj, do_unlink=True)
-                deleted += 1
+        for obj in list(_mmd_model_meshes_for_armature(arm)):
+            if obj.name in mod_mesh_names:
+                continue
+            if obj.name in keep_names:
+                kept += 1
+                continue
+            bpy.data.objects.remove(obj, do_unlink=True)
+            deleted += 1
 
         # Select the armature
         bpy.ops.object.select_all(action='DESELECT')
         arm.select_set(True)
         context.view_layer.objects.active = arm
+        _extract_dialog_op = None
 
-        self.report({'INFO'}, f'提取骨架: {arm.name},删除 {deleted} 个MMD网格,保留勾选 {kept} 个,物理/辅助 {preserved} 个')
+        self.report({'INFO'}, f'提取骨架: {arm.name},删除 {deleted} 个MMD网格,保留勾选 {kept} 个')
         return {'FINISHED'}
 
         def read_str(off, enc):
