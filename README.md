@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.5-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.6-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -131,6 +131,10 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.6 — 修复 Blender 4.3 骨骼高亮报错
+- 修复面板 `draw()` 中写入 Scene 属性导致的 `AttributeError: Writing to ID classes in this context is not allowed`
+- 3D 视图点击骨骼同步到骨骼列表高亮改由定时器执行，不再在绘制回调里写数据
 
 ### v3.26.5 — 骨骼屏蔽与选中同步
 - 骨骼列表新增逐根骨骼的屏蔽按钮（眼睛图标）；被屏蔽的骨骼不再参与「自动匹配」

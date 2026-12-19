@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.5
+3Dmigoto/XXMI Model Importer for Blender v3.26.6
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 5),
+    "version": (3, 26, 6),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7664,6 +7664,52 @@ def _skipped_bone_names(arm):
     return set(names)
 
 
+_bone_sync_busy = False
+
+
+def _sync_bone_list_to_active():
+    """Mirror the active bone into the bone-list indices.
+
+    Runs from a timer rather than a draw callback: Blender 4.3 forbids writing
+    ID properties such as scene.migoto_bone_index from draw().
+    """
+    global _bone_sync_busy
+    if _bone_sync_busy:
+        return
+    try:
+        context = bpy.context
+        scene = context.scene
+        if scene is None or not hasattr(scene, 'migoto_bones'):
+            return
+        arm = _active_armature(context)
+        if arm is None:
+            return
+        bone = arm.data.bones.active
+        if bone is None:
+            return
+        _bone_sync_busy = True
+        for i, item in enumerate(scene.migoto_bones):
+            if item.name == bone.name:
+                if scene.migoto_bone_index != i:
+                    scene.migoto_bone_index = i
+                break
+        else:
+            for i, item in enumerate(scene.migoto_other_bones):
+                if item.name == bone.name:
+                    if scene.migoto_other_bone_index != i:
+                        scene.migoto_other_bone_index = i
+                    break
+    except Exception:
+        pass
+    finally:
+        _bone_sync_busy = False
+
+
+def _bone_sync_timer():
+    _sync_bone_list_to_active()
+    return 0.3
+
+
 class MIGOTO_PT_bone_manager(bpy.types.Panel):
     """骨骼管理面板"""
     bl_label = "骨骼管理 / Bone Manager"
@@ -7710,21 +7756,6 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
 
         mmd_bones = context.scene.migoto_bones
         other_bones = context.scene.migoto_other_bones
-
-        # Clicking a bone in the 3D viewport highlights/scrolls to it here.
-        active_bone = arm.data.bones.active
-        if active_bone is not None:
-            for i, item in enumerate(mmd_bones):
-                if item.name == active_bone.name:
-                    if context.scene.migoto_bone_index != i:
-                        context.scene.migoto_bone_index = i
-                    break
-            else:
-                for i, item in enumerate(other_bones):
-                    if item.name == active_bone.name:
-                        if context.scene.migoto_other_bone_index != i:
-                            context.scene.migoto_other_bone_index = i
-                        break
 
         mmd_skipped = sum(1 for b in mmd_bones if b.skip)
         other_skipped = sum(1 for b in other_bones if b.skip)
@@ -7975,9 +8006,19 @@ def register():
     bpy.types.Scene.migoto_group_candidates = bpy.props.CollectionProperty(type=MIGOTO_PG_group_candidate)
     bpy.types.Scene.migoto_candidate_bone = bpy.props.StringProperty(default='')
     bpy.types.Scene.migoto_candidate_armature = bpy.props.StringProperty(default='')
+    try:
+        if not bpy.app.timers.is_registered(_bone_sync_timer):
+            bpy.app.timers.register(_bone_sync_timer, first_interval=0.3, persistent=True)
+    except Exception:
+        pass
 
 
 def unregister():
+    try:
+        if bpy.app.timers.is_registered(_bone_sync_timer):
+            bpy.app.timers.unregister(_bone_sync_timer)
+    except Exception:
+        pass
     bpy.types.TOPBAR_MT_file_import.remove(menu_fn)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
