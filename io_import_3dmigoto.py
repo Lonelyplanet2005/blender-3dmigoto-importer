@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.12
+3Dmigoto/XXMI Model Importer for Blender v3.26.13
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 12),
+    "version": (3, 26, 13),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7125,7 +7125,7 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
                 item = self.keep_items.add()
                 item.name = obj.name
                 item.shape_keys = n_shapes
-                item.keep = n_shapes > 0
+                item.keep = False
         finally:
             _keep_popup_busy = False
 
@@ -7154,7 +7154,7 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
                 text += f'  [形态键 {item.shape_keys}]'
             row.prop(item, 'preview', text=text, toggle=True)
             row.prop(item, 'keep', text='保留', toggle=True)
-        layout.label(text='带形态键的网格默认勾选保留，可以手动改选', icon='SHAPEKEY_DATA')
+        layout.label(text='默认都不保留；需要保留请勾选右侧「保留」', icon='INFO')
 
     def execute(self, context):
         global _extract_dialog_op
