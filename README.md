@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.9-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.8-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -143,10 +143,6 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
-
-### v3.26.9 — README 骨骼绑定流程更新
-- 新增「自动匹配」推荐流程：先手动屏蔽辅助骨骼，再点「自动匹配」
-- 修正手动绑定说明：权重绘制中点击顶点组后自动进入姿态模式，用 Alt+LMB / Shift+Ctrl+LMB 选骨骼，再点「绑定当前顶点组到当前骨骼」
 
 ### v3.26.8 — 自动屏蔽改为手动
 - 刷新骨骼列表、自动匹配都不再自动屏蔽任何骨骼
