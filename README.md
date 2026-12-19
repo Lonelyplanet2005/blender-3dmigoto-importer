@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.8-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.9-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -118,6 +118,12 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 > 姿态模式下也可以使用「🔍 查找附近顶点组 / ⚡ 绑定最近」作为辅助。
 
+#### MMD 物理（原 PMX 自带刚体/关节）
+
+如果导入的角色 PMX 自带刚体和关节，**「提取MMD骨架」会保留这些物理对象**，不再当作普通 MMD 网格删除。绑定网格后，在 MMD Tools 的物理面板执行 **Update Rigid Body World**，再点 **Bake** 即可。
+
+> 注意：MOD 的裙摆、头发等顶点组需要绑定到原 PMX 的物理骨骼链；如果只绑定到身体骨骼，物理会带动骨架，但布料网格不会摆动。
+
 ## 项目结构
 
 ```
@@ -143,6 +149,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.9 — 保留 MMD 刚体与关节
+- 修复「提取MMD骨架」误删 MMD Tools 刚体/关节对象的问题（这些对象是带 `mmd_type=RIGID_BODY / JOINT` 的网格）
+- 提取骨架后保留原 PMX 的物理对象，可继续用 MMD Tools 的 Update Rigid Body World / Bake
+- README 补充方案 A：使用原 PMX 自带 MMD 物理的说明
 
 ### v3.26.8 — 自动屏蔽改为手动
 - 刷新骨骼列表、自动匹配都不再自动屏蔽任何骨骼

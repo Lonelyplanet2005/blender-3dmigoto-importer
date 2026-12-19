@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.8
+3Dmigoto/XXMI Model Importer for Blender v3.26.9
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 8),
+    "version": (3, 26, 9),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7133,10 +7133,17 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
                     if obj.type == 'MESH':
                         mod_mesh_names.add(obj.name)
 
-        # Delete only non-MOD meshes (MMD imported meshes)
+        # Delete only non-MOD meshes (MMD imported meshes).
+        # MMD Tools stores rigid bodies and joints as MESH objects with
+        # mmd_type = RIGID_BODY / JOINT, so keep those physics objects.
         deleted = 0
+        preserved = 0
         for obj in list(bpy.data.objects):
             if obj.type == 'MESH' and obj.name not in mod_mesh_names:
+                mmd_type = getattr(obj, 'mmd_type', 'NONE')
+                if mmd_type not in ('', 'NONE'):
+                    preserved += 1
+                    continue
                 bpy.data.objects.remove(obj, do_unlink=True)
                 deleted += 1
 
@@ -7145,7 +7152,7 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
         arm.select_set(True)
         context.view_layer.objects.active = arm
 
-        self.report({'INFO'}, f'提取骨架: {arm.name},删除 {deleted} 个MMD网格')
+        self.report({'INFO'}, f'提取骨架: {arm.name},删除 {deleted} 个MMD网格,保留 {preserved} 个物理/辅助对象')
         return {'FINISHED'}
 
         def read_str(off, enc):
