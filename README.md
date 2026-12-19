@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.6-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.7-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -131,6 +131,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.7 — 点击骨骼列表高亮 3D 骨骼
+- 点击骨骼管理列表里的骨骼行，会把该骨骼设为当前骨骼并选中对应的 pose bone，在 3D 视图高亮
+- 与「3D 视图选骨骼 → 列表高亮」组成双向同步
+- 兼容 Blender 4.3 与 5.1 的 PoseBone.select 选择属性
 
 ### v3.26.6 — 修复 Blender 4.3 骨骼高亮报错
 - 修复面板 `draw()` 中写入 Scene 属性导致的 `AttributeError: Writing to ID classes in this context is not allowed`

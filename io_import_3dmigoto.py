@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.6
+3Dmigoto/XXMI Model Importer for Blender v3.26.7
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 6),
+    "version": (3, 26, 7),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7249,7 +7249,7 @@ class MIGOTO_OT_select_bone(bpy.types.Operator):
         bpy.ops.object.mode_set(mode='POSE')
         bpy.ops.pose.select_all(action='DESELECT')
         if self.bone_name in arm.pose.bones:
-            arm.pose.bones[self.bone_name].bone.select = True
+            _select_bone_in_view(context, self.bone_name)
             for area in context.screen.areas:
                 if area.type == 'VIEW_3D':
                     override = context.copy()
@@ -7293,6 +7293,15 @@ class MIGOTO_OT_refresh_bones(bpy.types.Operator):
     bl_options = {'REGISTER'}
 
     def execute(self, context):
+        global _bone_sync_busy
+        prev_busy = _bone_sync_busy
+        _bone_sync_busy = True
+        try:
+            return self._refresh(context)
+        finally:
+            _bone_sync_busy = prev_busy
+
+    def _refresh(self, context):
         arm = None
         if context.active_object and context.active_object.type == 'ARMATURE':
             arm = context.active_object
@@ -7710,6 +7719,55 @@ def _bone_sync_timer():
     return 0.3
 
 
+def _select_bone_in_view(context, bone_name):
+    """Make a bone the active/selected pose bone so it highlights in 3D."""
+    if context is None:
+        return
+    arm = _active_armature(context)
+    if arm is None:
+        return
+    bone = arm.data.bones.get(bone_name)
+    if bone is None:
+        return
+    arm.data.bones.active = bone
+    try:
+        for pbone in arm.pose.bones:
+            if hasattr(pbone, 'select'):
+                pbone.select = False
+            if hasattr(pbone.bone, 'select'):
+                pbone.bone.select = False
+        pbone = arm.pose.bones.get(bone_name)
+        if pbone is not None:
+            if hasattr(pbone, 'select'):
+                pbone.select = True
+            if hasattr(pbone.bone, 'select'):
+                pbone.bone.select = True
+    except Exception:
+        pass
+
+
+def _on_mmd_bone_index_update(self, context):
+    if _bone_sync_busy:
+        return
+    try:
+        i = self.migoto_bone_index
+        if 0 <= i < len(self.migoto_bones):
+            _select_bone_in_view(context, self.migoto_bones[i].name)
+    except Exception:
+        pass
+
+
+def _on_other_bone_index_update(self, context):
+    if _bone_sync_busy:
+        return
+    try:
+        i = self.migoto_other_bone_index
+        if 0 <= i < len(self.migoto_other_bones):
+            _select_bone_in_view(context, self.migoto_other_bones[i].name)
+    except Exception:
+        pass
+
+
 class MIGOTO_PT_bone_manager(bpy.types.Panel):
     """骨骼管理面板"""
     bl_label = "骨骼管理 / Bone Manager"
@@ -8000,9 +8058,11 @@ def register():
     bpy.types.Scene.migoto_game_toggles = bpy.props.PointerProperty(type=MIGOTO_PG_game_toggles)
     bpy.types.Scene.migoto_bone_search = bpy.props.StringProperty(name="搜索骨骼 / Search Bone", default='', description="按名称过滤骨骼列表 / Filter bone list by name")
     bpy.types.Scene.migoto_bones = bpy.props.CollectionProperty(type=MIGOTO_PG_bone_item)
-    bpy.types.Scene.migoto_bone_index = bpy.props.IntProperty(default=0)
+    bpy.types.Scene.migoto_bone_index = bpy.props.IntProperty(
+        default=0, update=_on_mmd_bone_index_update)
     bpy.types.Scene.migoto_other_bones = bpy.props.CollectionProperty(type=MIGOTO_PG_bone_item)
-    bpy.types.Scene.migoto_other_bone_index = bpy.props.IntProperty(default=0)
+    bpy.types.Scene.migoto_other_bone_index = bpy.props.IntProperty(
+        default=0, update=_on_other_bone_index_update)
     bpy.types.Scene.migoto_group_candidates = bpy.props.CollectionProperty(type=MIGOTO_PG_group_candidate)
     bpy.types.Scene.migoto_candidate_bone = bpy.props.StringProperty(default='')
     bpy.types.Scene.migoto_candidate_armature = bpy.props.StringProperty(default='')
