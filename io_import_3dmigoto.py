@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.4
+3Dmigoto/XXMI Model Importer for Blender v3.26.5
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 4),
+    "version": (3, 26, 5),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -26,6 +26,7 @@ import bmesh
 import struct
 import os
 import math
+import json
 import re
 from bpy_extras.io_utils import ImportHelper
 from bpy.props import StringProperty, BoolProperty
@@ -4855,6 +4856,8 @@ class MIGOTO_PG_bone_item(bpy.types.PropertyGroup):
     """骨骼列表项"""
     name: bpy.props.StringProperty(name="Bone Name")
     is_mmd: bpy.props.BoolProperty(name="Is MMD", default=False)
+    skip: bpy.props.BoolProperty(name="屏蔽 / Skip", default=False,
+                                 description="自动匹配跳过这根骨骼 / Auto Match ignores this bone")
 
 
 class MIGOTO_PG_group_candidate(bpy.types.PropertyGroup):
@@ -4871,13 +4874,19 @@ class MIGOTO_UL_bone_list(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
-            bone_icon = 'CHECKBOX_HLT' if item.is_mmd else 'ERROR'
-            row.label(text=item.name, icon=bone_icon)
+            bone_icon = 'HIDE_ON' if item.skip else ('CHECKBOX_HLT' if item.is_mmd else 'ERROR')
+            label = item.name + (' [屏蔽]' if item.skip else '')
+            row.label(text=label, icon=bone_icon)
+            arm = _active_armature(context)
+            if arm:
+                op = row.operator('migoto.toggle_bone_skip', text='',
+                                  icon='HIDE_ON' if item.skip else 'HIDE_OFF')
+                op.bone_name = item.name
+                op.armature_name = arm.name
             # Select button
             op = row.operator('migoto.select_bone', text='', icon='BONE_DATA')
             op.bone_name = item.name
-            arm = context.active_object
-            if arm and arm.type == 'ARMATURE':
+            if arm:
                 op.armature_name = arm.name
             # Delete button for non-MMD bones
             if not item.is_mmd:
@@ -6763,6 +6772,9 @@ class MIGOTO_OT_bind_nearest_group(bpy.types.Operator):
         if not meshes:
             self.report({'ERROR'}, '请先选中网格对象，或让网格由该骨架驱动')
             return {'CANCELLED'}
+        if bone.name in _skipped_bone_names(arm):
+            self.report({'WARNING'}, f'骨骼 {bone.name} 已屏蔽，自动匹配会跳过它；可取消屏蔽或手动绑定')
+            return {'CANCELLED'}
         cands = _collect_group_candidates(arm, bone, meshes, limit=1)
         if not cands:
             self.report({'WARNING'}, f'骨骼 {bone.name} 没有可绑定的候选顶点组')
@@ -7050,7 +7062,10 @@ class MIGOTO_OT_auto_bind_by_position(bpy.types.Operator):
                 vg_vectors[vg_idx] = mathutils.Vector((pos[0]/tw, pos[1]/tw, pos[2]/tw))
 
         # Get bone centers (in world space, transform to mesh local space)
-        bones = [b for b in arm.data.bones]
+        skipped = _skipped_bone_names(arm)
+        bones = [b for b in arm.data.bones if b.name not in skipped]
+        if skipped:
+            print(f"  [Migoto] Auto Match: skipped {len(skipped)} masked bone(s)")
         bone_vectors = {}
         arm_mat = arm.matrix_world.inverted() @ obj.matrix_world
         for bone in bones:
@@ -7226,6 +7241,8 @@ class MIGOTO_OT_select_bone(bpy.types.Operator):
     def execute(self, context):
         arm = bpy.data.objects.get(self.armature_name)
         if not arm or arm.type != 'ARMATURE':
+            arm = _active_armature(context)
+        if not arm or arm.type != 'ARMATURE':
             return {'CANCELLED'}
         context.view_layer.objects.active = arm
         arm.select_set(True)
@@ -7290,6 +7307,7 @@ class MIGOTO_OT_refresh_bones(bpy.types.Operator):
 
         scene = context.scene
         search_text = scene.migoto_bone_search.lower().strip()
+        skipped = _skipped_bone_names(arm)
         scene.migoto_bones.clear()
         scene.migoto_other_bones.clear()
         mmd_count = 0
@@ -7301,11 +7319,13 @@ class MIGOTO_OT_refresh_bones(bpy.types.Operator):
                 item = scene.migoto_bones.add()
                 item.name = bone.name
                 item.is_mmd = True
+                item.skip = bone.name in skipped
                 mmd_count += 1
             else:
                 item = scene.migoto_other_bones.add()
                 item.name = bone.name
                 item.is_mmd = False
+                item.skip = bone.name in skipped
                 other_count += 1
 
         # Keep the active indices valid after the lists were rebuilt.
@@ -7315,6 +7335,71 @@ class MIGOTO_OT_refresh_bones(bpy.types.Operator):
             scene.migoto_other_bone_index = max(0, len(scene.migoto_other_bones) - 1)
 
         self.report({'INFO'}, f'MMD: {mmd_count}, 其他: {other_count}')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_toggle_bone_skip(bpy.types.Operator):
+    """屏蔽/取消屏蔽骨骼；自动匹配会跳过被屏蔽的骨骼 / Toggle whether auto-match skips this bone"""
+    bl_idname = "migoto.toggle_bone_skip"
+    bl_label = "屏蔽骨骼 / Toggle Bone Skip"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    bone_name: bpy.props.StringProperty()
+    armature_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        arm = bpy.data.objects.get(self.armature_name) if self.armature_name else None
+        if not arm or arm.type != 'ARMATURE':
+            arm = _active_armature(context)
+        if not arm:
+            self.report({'ERROR'}, '找不到骨架')
+            return {'CANCELLED'}
+        item = None
+        for coll in (context.scene.migoto_bones, context.scene.migoto_other_bones):
+            for it in coll:
+                if it.name == self.bone_name:
+                    item = it
+                    break
+            if item is not None:
+                break
+        if item is None:
+            self.report({'ERROR'}, f'骨骼不在列表中: {self.bone_name}')
+            return {'CANCELLED'}
+        skipped = _skipped_bone_names(arm)
+        if item.skip:
+            item.skip = False
+            skipped.discard(self.bone_name)
+            self.report({'INFO'}, f'取消屏蔽: {self.bone_name}')
+        else:
+            item.skip = True
+            skipped.add(self.bone_name)
+            self.report({'INFO'}, f'已屏蔽: {self.bone_name}')
+        _save_skipped_bones(arm, skipped)
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_auto_mask_helper_bones(bpy.types.Operator):
+    """自动屏蔽运动辅助骨骼（非 Deform / IK / 中心控制骨） / Auto-mask helper bones"""
+    bl_idname = "migoto.auto_mask_helper_bones"
+    bl_label = "自动屏蔽辅助骨骼 / Auto Mask Helpers"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        arm = _active_armature(context)
+        if not arm or arm.type != 'ARMATURE':
+            self.report({'ERROR'}, '找不到骨架')
+            return {'CANCELLED'}
+        scene = context.scene
+        skipped = _skipped_bone_names(arm)
+        defaults = _compute_default_skipped_bones(arm)
+        added = defaults - skipped
+        skipped |= defaults
+        _save_skipped_bones(arm, skipped)
+        for coll in (scene.migoto_bones, scene.migoto_other_bones):
+            for item in coll:
+                if item.name in defaults:
+                    item.skip = True
+        self.report({'INFO'}, f'已屏蔽 {len(skipped)} 根骨骼（新增 {len(added)}）')
         return {'FINISHED'}
 
 
@@ -7532,6 +7617,53 @@ def is_mmd_bone(name):
     return False
 
 
+HELPER_BONE_NAMES = {
+    '全ての親', 'グルーブ', 'センター', 'mother', 'groove', 'center',
+}
+
+
+def _compute_default_skipped_bones(arm):
+    """Motion-helper bones that usually carry no vertex weights."""
+    skipped = set()
+    for bone in arm.data.bones:
+        low = bone.name.lower()
+        if (not bone.use_deform
+                or low in HELPER_BONE_NAMES
+                or 'ik' in low or 'ｉｋ' in low):
+            skipped.add(bone.name)
+    # IK target/control bones are helpers as well.
+    for pbone in arm.pose.bones:
+        for c in pbone.constraints:
+            if c.type == 'IK' and c.subtarget:
+                skipped.add(c.subtarget)
+    return skipped
+
+
+def _load_skipped_bones(arm):
+    raw = arm.get('migoto_skipped_bones')
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return {str(n) for n in data}
+    except Exception:
+        pass
+    return None
+
+
+def _save_skipped_bones(arm, names):
+    arm['migoto_skipped_bones'] = json.dumps(sorted(names), ensure_ascii=False)
+
+
+def _skipped_bone_names(arm):
+    names = _load_skipped_bones(arm)
+    if names is None:
+        names = _compute_default_skipped_bones(arm)
+        _save_skipped_bones(arm, names)
+    return set(names)
+
+
 class MIGOTO_PT_bone_manager(bpy.types.Panel):
     """骨骼管理面板"""
     bl_label = "骨骼管理 / Bone Manager"
@@ -7571,12 +7703,35 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
         search_row.prop(context.scene, 'migoto_bone_search', text='', icon='VIEWZOOM')
         search_row.operator('migoto.refresh_bones', text='', icon='FILE_REFRESH')
 
+        mask_row = layout.row(align=True)
+        mask_row.operator('migoto.auto_mask_helper_bones',
+                          text='自动屏蔽辅助骨骼 / Auto Mask Helpers', icon='HIDE_ON')
+        layout.label(text='眼睛图标 = 屏蔽；自动匹配会跳过屏蔽骨骼', icon='INFO')
+
         mmd_bones = context.scene.migoto_bones
         other_bones = context.scene.migoto_other_bones
 
+        # Clicking a bone in the 3D viewport highlights/scrolls to it here.
+        active_bone = arm.data.bones.active
+        if active_bone is not None:
+            for i, item in enumerate(mmd_bones):
+                if item.name == active_bone.name:
+                    if context.scene.migoto_bone_index != i:
+                        context.scene.migoto_bone_index = i
+                    break
+            else:
+                for i, item in enumerate(other_bones):
+                    if item.name == active_bone.name:
+                        if context.scene.migoto_other_bone_index != i:
+                            context.scene.migoto_other_bone_index = i
+                        break
+
+        mmd_skipped = sum(1 for b in mmd_bones if b.skip)
+        other_skipped = sum(1 for b in other_bones if b.skip)
+
         # MMD bones section
         box = layout.box()
-        box.label(text=f'MMD 标准骨骼 ({len(mmd_bones)})', icon='CHECKBOX_HLT')
+        box.label(text=f'MMD 标准骨骼 ({len(mmd_bones)} / 屏蔽 {mmd_skipped})', icon='CHECKBOX_HLT')
         if len(mmd_bones) > 0:
             box.template_list(
                 'MIGOTO_UL_bone_list', 'migoto_mmd_bones',
@@ -7590,7 +7745,7 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
 
         # Other bones section
         box = layout.box()
-        box.label(text=f'其他骨骼 ({len(other_bones)}) - 可删除', icon='ERROR')
+        box.label(text=f'其他骨骼 ({len(other_bones)} / 屏蔽 {other_skipped}) - 可删除', icon='ERROR')
         if len(other_bones) > 0:
             box.template_list(
                 'MIGOTO_UL_bone_list', 'migoto_other_bones',
@@ -7793,6 +7948,8 @@ classes = (
     MIGOTO_OT_import_pmx_skeleton,
     MIGOTO_OT_select_bone,
     MIGOTO_OT_refresh_bones,
+    MIGOTO_OT_toggle_bone_skip,
+    MIGOTO_OT_auto_mask_helper_bones,
     MIGOTO_OT_delete_bone,
     MIGOTO_OT_delete_all_non_mmd,
     MIGOTO_PT_bone_manager,
