@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.10
+3Dmigoto/XXMI Model Importer for Blender v3.26.11
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 10),
+    "version": (3, 26, 11),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -4867,6 +4867,13 @@ class MIGOTO_PG_group_candidate(bpy.types.PropertyGroup):
     vertices: bpy.props.IntProperty(name="Weighted Vertices", default=0)
 
 
+class MIGOTO_PG_keep_mesh_item(bpy.types.PropertyGroup):
+    """提取 MMD 骨架时可选择保留的网格"""
+    name: bpy.props.StringProperty(name="网格 / Mesh")
+    keep: bpy.props.BoolProperty(name="保留 / Keep", default=False)
+    shape_keys: bpy.props.IntProperty(name="形态键数", default=0)
+
+
 class MIGOTO_UL_bone_list(bpy.types.UIList):
     """骨骼列表(带滚动条)"""
     bl_idname = "MIGOTO_UL_bone_list"
@@ -5319,6 +5326,7 @@ class MIGOTO_PT_mesh_groups(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = '3Dmigoto'
     bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 1
 
     def _draw_group(self, layout, mg, g_idx, group, display_name):
         """Draw a single group with its items and controls."""
@@ -5428,6 +5436,7 @@ class MIGOTO_PT_panel(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = '3Dmigoto'
+    bl_order = 0
 
     def draw(self, context):
         layout = self.layout
@@ -5687,6 +5696,7 @@ class MIGOTO_PT_texture_manager(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = '3Dmigoto'
     bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 3
 
     def draw(self, context):
         layout = self.layout
@@ -5930,6 +5940,7 @@ class MIGOTO_PT_game_toggles(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = '3Dmigoto'
     bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 2
 
     def draw(self, context):
         layout = self.layout
@@ -6823,100 +6834,6 @@ class MIGOTO_OT_bind_active_group(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class MIGOTO_OT_generate_skeleton(bpy.types.Operator):
-    """[实验性] 从顶点组权重自动生成骨骼 / [Experimental] Auto-generate skeleton"""
-    bl_idname = "migoto.generate_skeleton"
-    bl_label = "生成骨骼(实验性) / Generate Skeleton (Experimental)"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        import mathutils
-
-        obj = context.active_object
-        if not obj or obj.type != 'MESH':
-            self.report({'ERROR'}, '请先选中网格对象')
-            return {'CANCELLED'}
-        if not obj.vertex_groups:
-            self.report({'ERROR'}, '对象没有顶点组权重')
-            return {'CANCELLED'}
-
-        mesh = obj.data
-
-        # Calculate bone positions from vertex weights
-        bone_positions = {}
-        bone_weights_sum = {}
-
-        for vi, vert in enumerate(mesh.vertices):
-            for g in vert.groups:
-                vg_idx = g.group
-                weight = g.weight
-                if weight > 0.01:
-                    if vg_idx not in bone_positions:
-                        bone_positions[vg_idx] = [0.0, 0.0, 0.0]
-                        bone_weights_sum[vg_idx] = 0.0
-                    co = vert.co
-                    bone_positions[vg_idx][0] += co.x * weight
-                    bone_positions[vg_idx][1] += co.y * weight
-                    bone_positions[vg_idx][2] += co.z * weight
-                    bone_weights_sum[vg_idx] += weight
-
-        bone_centers = {}
-        for vg_idx in bone_positions:
-            tw = bone_weights_sum[vg_idx]
-            if tw > 0:
-                p = bone_positions[vg_idx]
-                bone_centers[vg_idx] = mathutils.Vector((p[0]/tw, p[1]/tw, p[2]/tw))
-
-        if not bone_centers:
-            self.report({'ERROR'}, '无法计算骨骼位置')
-            return {'CANCELLED'}
-
-        armature = bpy.data.armatures.new(name=f'{obj.name}_Armature')
-        arm_obj = bpy.data.objects.new(f'{obj.name}_Armature', armature)
-        context.scene.collection.objects.link(arm_obj)
-
-        context.view_layer.objects.active = arm_obj
-        bpy.ops.object.mode_set(mode='EDIT')
-
-        sorted_bones = sorted(bone_centers.items(), key=lambda x: -x[1].z)
-        edit_bones = {}
-        for vg_idx, center in sorted_bones:
-            vg = obj.vertex_groups[vg_idx]
-            bone = armature.edit_bones.new(vg.name)
-            bone.head = center
-            bone.tail = center + mathutils.Vector((0, 0, 0.05))
-            edit_bones[vg_idx] = bone
-
-        bone_list = list(edit_bones.items())
-        for i, (vg_idx, bone) in enumerate(bone_list):
-            best_parent = None
-            best_dist = float('inf')
-            head = bone.head
-            for j, (pvg_idx, p_bone) in enumerate(bone_list):
-                if i == j: continue
-                dist = (head - p_bone.head).length
-                if dist < best_dist and dist > 0.001:
-                    if p_bone.head.z >= head.z - 0.02:
-                        best_dist = dist
-                        best_parent = p_bone
-            if best_parent and best_dist < 0.3:
-                bone.parent = best_parent
-                if (bone.head - best_parent.head).length > 0.01:
-                    best_parent.tail = bone.head
-
-        bpy.ops.object.mode_set(mode='OBJECT')
-        obj.select_set(True)
-        arm_obj.select_set(True)
-        context.view_layer.objects.active = arm_obj
-        bpy.ops.object.parent_set(type='ARMATURE_NAME')
-        context.view_layer.objects.active = obj
-        obj.select_set(True)
-        arm_obj.select_set(False)
-
-        self.report({'INFO'}, f'生成 {len(edit_bones)} 根骨骼(实验性)')
-        return {'FINISHED'}
-
-
 class MIGOTO_OT_bind_bone_to_group(bpy.types.Operator):
     """将选中的骨骼名绑定到选中的顶点组(重命名顶点组以匹配骨骼名) / Bind selected bone name to selected vertex group"""
     bl_idname = "migoto.bind_bone_to_group"
@@ -7115,6 +7032,47 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
     bl_label = "提取MMD骨架 / Extract MMD Skeleton"
     bl_options = {'REGISTER', 'UNDO'}
 
+    keep_items: bpy.props.CollectionProperty(type=MIGOTO_PG_keep_mesh_item)
+
+    def _fill_keep_items(self, context):
+        self.keep_items.clear()
+        mod_mesh_names = set()
+        for coll in bpy.data.collections:
+            if 'migoto_ini_dir' in coll:
+                for obj in coll.objects:
+                    if obj.type == 'MESH':
+                        mod_mesh_names.add(obj.name)
+        for obj in bpy.data.objects:
+            if obj.type != 'MESH' or obj.name in mod_mesh_names:
+                continue
+            if getattr(obj, 'mmd_type', 'NONE') not in ('', 'NONE'):
+                continue
+            n_shapes = 0
+            if obj.data.shape_keys:
+                n_shapes = max(0, len(obj.data.shape_keys.key_blocks) - 1)
+            item = self.keep_items.add()
+            item.name = obj.name
+            item.shape_keys = n_shapes
+            item.keep = n_shapes > 0
+
+    def invoke(self, context, event):
+        self._fill_keep_items(context)
+        return context.window_manager.invoke_props_dialog(self, width=460)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text='勾选要保留的 MMD 网格（未勾选的会被删除）:', icon='MESH_DATA')
+        if not self.keep_items:
+            layout.label(text='没有可选择的 MMD 网格', icon='INFO')
+            return
+        col = layout.column(align=True)
+        for item in self.keep_items:
+            text = item.name
+            if item.shape_keys:
+                text += f'  [形态键 {item.shape_keys}]'
+            col.prop(item, 'keep', text=text)
+        layout.label(text='带形态键的网格默认勾选保留，可以手动改选', icon='SHAPEKEY_DATA')
+
     def execute(self, context):
         # Find all armatures in scene
         armatures = [obj for obj in bpy.data.objects if obj.type == 'ARMATURE']
@@ -7129,6 +7087,10 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
         else:
             arm = armatures[-1]
 
+        if not self.keep_items:
+            self._fill_keep_items(context)
+        keep_names = {it.name for it in self.keep_items if it.keep}
+
         # Collect MOD mesh names (from migoto collections) - don't delete these
         mod_mesh_names = set()
         for coll in bpy.data.collections:
@@ -7137,16 +7099,20 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
                     if obj.type == 'MESH':
                         mod_mesh_names.add(obj.name)
 
-        # Delete only non-MOD meshes (MMD imported meshes).
+        # Delete non-MOD meshes unless the user kept them in the dialog.
         # MMD Tools stores rigid bodies and joints as MESH objects with
         # mmd_type = RIGID_BODY / JOINT, so keep those physics objects.
         deleted = 0
         preserved = 0
+        kept = 0
         for obj in list(bpy.data.objects):
             if obj.type == 'MESH' and obj.name not in mod_mesh_names:
                 mmd_type = getattr(obj, 'mmd_type', 'NONE')
                 if mmd_type not in ('', 'NONE'):
                     preserved += 1
+                    continue
+                if obj.name in keep_names:
+                    kept += 1
                     continue
                 bpy.data.objects.remove(obj, do_unlink=True)
                 deleted += 1
@@ -7156,7 +7122,7 @@ class MIGOTO_OT_import_pmx_skeleton(bpy.types.Operator):
         arm.select_set(True)
         context.view_layer.objects.active = arm
 
-        self.report({'INFO'}, f'提取骨架: {arm.name},删除 {deleted} 个MMD网格,保留 {preserved} 个物理/辅助对象')
+        self.report({'INFO'}, f'提取骨架: {arm.name},删除 {deleted} 个MMD网格,保留勾选 {kept} 个,物理/辅助 {preserved} 个')
         return {'FINISHED'}
 
         def read_str(off, enc):
@@ -7784,6 +7750,7 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = '3Dmigoto'
     bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 4
 
     def draw(self, context):
         layout = self.layout
@@ -7863,6 +7830,7 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = '3Dmigoto'
     bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 5
 
     def draw(self, context):
         layout = self.layout
@@ -7885,7 +7853,6 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         row = layout.row(align=True)
         row.scale_y = 1.2
         row.operator('migoto.auto_bind_by_position', text='🤖 自动匹配 / Auto Match', icon='MOD_VERTEX_WEIGHT')
-        row.operator('migoto.generate_skeleton', text='⚡ 生成骨骼(实验性)', icon='ARMATURE_DATA')
         layout.separator()
 
         # Show exit button if in weight paint mode
@@ -7996,6 +7963,7 @@ classes = (
     MIGOTO_PG_mesh_groups,
     MIGOTO_PG_bone_item,
     MIGOTO_PG_group_candidate,
+    MIGOTO_PG_keep_mesh_item,
     MIGOTO_UL_bone_list,
     MIGOTO_OT_load_textures,
     MIGOTO_OT_apply_texture,
@@ -8033,7 +8001,6 @@ classes = (
     MIGOTO_OT_show_vertex_weight,
     MIGOTO_OT_prepare_pose_selection,
     MIGOTO_OT_exit_weight_paint,
-    MIGOTO_OT_generate_skeleton,
     MIGOTO_OT_load_skeleton_file,
     MIGOTO_OT_bind_group_to_bone,
     MIGOTO_OT_find_group_candidates,

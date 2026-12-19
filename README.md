@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.10-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.11-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -98,7 +98,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 ### 绑 MMD 骨架（推荐流程）
 
-1. 导入 MOD；用 MMD tools 导入 PMX 骨架，选中骨架后在侧栏「骨骼管理」→ **📥 提取MMD骨架**
+1. 导入 MOD；用 MMD tools 导入 PMX 骨架，选中骨架后在侧栏「骨骼管理」→ **📥 提取MMD骨架**（会弹出网格保留列表：默认勾选带形态键的网格，可手动勾选其它要保留的 MMD 网格）
 2. 在「骨骼管理」点 **🔄 刷新骨骼列表**。列表里每根骨骼的眼睛按钮可切换**屏蔽**（被屏蔽的骨骼不参与「自动匹配」）；也可以点 **自动屏蔽辅助骨骼**，一次性屏蔽非 Deform、IK、中心控制骨等常见运动辅助骨。**该规则不会自动开启**，需要时手动点击。
 
 #### 方式一：自动匹配
@@ -149,6 +149,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.11 — 提取MMD骨架支持选择性保留网格
+- 「提取MMD骨架」现在弹出网格列表：默认勾选带形态键的网格（如脸部），可手动选择要保留的 MMD 网格；未勾选的 MMD 网格会被删除
+- 移除「生成骨骼(实验性)」按钮及对应算子
+- 「游戏开关」面板移到「网格变体」面板下方
 
 ### v3.26.10 — 修复自动匹配后网格位移
 - 修复「自动匹配 / Auto Match」和「一键绑定」把网格设为骨架子级时缺少 `matrix_parent_inverse`，导致网格脱离原来的对齐位置或缩放
