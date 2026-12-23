@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.14
+3Dmigoto/XXMI Model Importer for Blender v3.26.15
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 14),
+    "version": (3, 26, 15),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -81,7 +81,7 @@ def read_positions(filepath, stride=40, mirror_x=False, mirror_y=False, mirror_z
 
 
 def read_uvs(filepath, stride, hf_offset=None, uv_format="auto",
-             positions=None, indices=None):
+             positions=None, indices=None, allow_tiled=False):
     """Read UVs. Auto-detect format (half-float / uint16 UNORM / float32) and
     offset per buffer; the mesh (positions + indices) is used to verify which
     candidate keeps a consistent texel density."""
@@ -213,7 +213,11 @@ def read_uvs(filepath, stride, hf_offset=None, uv_format="auto",
             if not (math.isfinite(u) and math.isfinite(v)):
                 prev = None
                 continue
-            if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+            if allow_tiled:
+                in_range = -4.0 <= u <= 4.0 and -4.0 <= v <= 4.0
+            else:
+                in_range = 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0
+            if in_range:
                 valid += 1
                 u_sum += u
                 v_sum += v
@@ -1996,7 +2000,8 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                                    positions=positions, indices=indices)
             else:
                 uvs = read_uvs(r['path'], r['stride'], uv_format=effective_uv_fmt,
-                               positions=positions, indices=indices)
+                               positions=positions, indices=indices,
+                               allow_tiled=(game_format == 'apmi'))
             if not uvs or _uvs_degenerate(uvs):
                 alt = _find_alt_texcoord_stream(uv_res, resolved)
                 if alt:
@@ -2004,7 +2009,8 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                     print(f"  [Migoto] UV: '{uv_res}' gave bad UVs, retrying with {alt}")
                     alt_uvs = read_uvs(alt_r['path'], alt_r['stride'],
                                        uv_format='auto', positions=positions,
-                                       indices=indices)
+                                       indices=indices,
+                                       allow_tiled=(game_format == 'apmi'))
                     if alt_uvs and not _uvs_degenerate(alt_uvs):
                         uvs = alt_uvs
                         uv_res = alt
@@ -2358,6 +2364,15 @@ _TEX_TYPE_WORDS = {
     'shadow': {'ao', 'shadow', 'ambientocclusion'},
 }
 
+# DDS compression tags are not semantic texture types.  Names such as
+# "01-2-BC7_UNORM_SRGB" used to produce a "bc" token which matched the
+# diffuse abbreviation "bc" and hid a BC5 normal map.
+_TEX_FORMAT_TOKENS = {
+    'bc', 'bc1', 'bc2', 'bc3', 'bc4', 'bc5', 'bc6', 'bc7',
+    'dxt', 'dxt1', 'dxt2', 'dxt3', 'dxt4', 'dxt5',
+    'unorm', 'snorm', 'srgb', 'linear',
+}
+
 # suffix codes (last token only)
 _TEX_CODE_TYPES = {
     'd': 'diffuse', 'diff': 'diffuse', 'bc': 'diffuse',
@@ -2416,6 +2431,8 @@ def type_from_name(name):
         if code in ('d', 'n', 'l', 'm', 'z'):
             return _TEX_CODE_TYPES[code]
     for tok in camel_tokens:
+        if tok in _TEX_FORMAT_TOKENS:
+            continue
         for tex_type, words in _TEX_TYPE_WORDS.items():
             if tok in words:
                 return tex_type
@@ -3656,8 +3673,21 @@ def build_apmi_texture_map(ini_path, draw_calls, catalog, resolved, resources=No
             fp = r['path']
             if not is_texture_file(fp):
                 continue
-            tex_type, _src, _conf = classify_texture_ex(
-                os.path.basename(fp), fp, (res,), probe=True)
+            tex_type = None
+            # Legacy APMI v1 uses the fixed slot order T0=base, T1=normal,
+            # T2=material mask (the T2 file is sRGB, so a colour-format probe
+            # alone would wrongly call it another diffuse map).
+            if dc.get('apmi_mode') == 'v1':
+                low = res.lower()
+                if low.endswith('texturet0'):
+                    tex_type = 'diffuse'
+                elif low.endswith('texturet1'):
+                    tex_type = 'normal'
+                elif low.endswith('texturet2'):
+                    tex_type = 'materialmap'
+            if tex_type is None:
+                tex_type, _src, _conf = classify_texture_ex(
+                    os.path.basename(fp), fp, (res,), probe=True)
             if tex_type == 'alpha':
                 tex_type = 'materialmap'
             if tex_type != 'unknown' and tex_type not in assign:

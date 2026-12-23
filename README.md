@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.14-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.15-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -151,6 +151,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.15 — 修复蓝色星原旧版 APMI 的 UV / 贴图映射
+- UV 自动检测对 APMI 允许平铺坐标（0–1 之外），修复旧版 APMI 的 VB1 `half@4`（U 范围 0–2）被误判成 `f32@8` 的问题
+- 贴图文件名分类忽略 `BC7` / `UNORM` / `SRGB` 等格式标记，不再把 BC5 法线贴图误判成颜色贴图
+- 旧版 APMI 的 `TextureT0/T1/T2` 按颜色、法线、材质遮罩正确映射
 
 ### v3.26.14 — 支持蓝色星原 / Azur Promilia (APMI)
 - 新增蓝色星原 APMI 自动检测和 `蓝色星原 / Azur Promilia` 游戏选项
