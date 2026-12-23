@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.13
+3Dmigoto/XXMI Model Importer for Blender v3.26.14
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 13),
+    "version": (3, 26, 14),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -1702,6 +1702,116 @@ def _ef_component_bone_offset_unused(ib_name, ini_path, resolved, offsets, remap
     return offsets[component], table
 
 
+def _apmi_prepare_draw_calls(draw_calls, resolved):
+    """Map APMI draw calls to the static geometry/attribute/weight resources.
+
+    APMI World:   ResourceIndicesNNN -> ResourceVerticesNNN / AttributesNNN / WeightsNNN
+    APMI-Tools:   Resource_<id>_Index -> Resource_<id>_Rest / _UV / _Skin
+    APMI v1:      ResourcePart00A_IB / ResourcePart01IB -> *_Position / *_Blend / *_VB1
+    """
+    out = []
+    seen_v1 = set()
+    for dc in draw_calls:
+        ib = dc.get('ib_resource') or ''
+        m = re.match(r'^ResourceIndices([0-9A-Za-z]+)$', ib)
+        if m:
+            cid = m.group(1)
+            pv = 'ResourceVertices' + cid
+            pa = 'ResourceAttributes' + cid
+            pw = 'ResourceWeights' + cid
+            if _resolve_lookup(resolved, pv) and _resolve_lookup(resolved, pa):
+                dc['vb0_resource'] = pv
+                dc['vb1_resource'] = pa
+                dc['blend_resource'] = pw if _resolve_lookup(resolved, pw) else None
+                dc['apmi_mode'] = 'world'
+                dc['vbs'] = {}
+                out.append(dc)
+            continue
+
+        m = re.match(r'^Resource_([0-9a-fA-F]+_[0-9]+_[0-9]+)_(?:Index|Saved_ib)$', ib)
+        if m:
+            cid = m.group(1)
+            prefix = 'Resource_' + cid + '_'
+            pv, pa, pw = prefix + 'Rest', prefix + 'UV', prefix + 'Skin'
+            if _resolve_lookup(resolved, pv) and _resolve_lookup(resolved, pa):
+                dc['ib_resource'] = prefix + 'Index'
+                dc['vb0_resource'] = pv
+                dc['vb1_resource'] = pa
+                dc['blend_resource'] = pw if _resolve_lookup(resolved, pw) else None
+                dc['apmi_mode'] = 'tools'
+                dc['vbs'] = {}
+                out.append(dc)
+            continue
+
+        if ib.startswith('ResourcePart') and ib.upper().endswith('IB'):
+            prefix = ib[len('Resource'):]
+            prefix = prefix[:-2].rstrip('_')
+            pnorm = re.sub(r'[^a-z0-9]', '', ('Resource' + prefix).lower())
+
+            def _pick(words):
+                for rn in resolved:
+                    rn_norm = re.sub(r'[^a-z0-9]', '', rn.lower())
+                    if rn_norm.startswith(pnorm) and any(w in rn_norm[len(pnorm):] for w in words):
+                        return rn
+                return None
+
+            pv = _pick(('position',))
+            pa = _pick(('vb1', 'texcoord', 'attribute', 'uv'))
+            pw = _pick(('blend', 'weight'))
+            if pv and pa:
+                v1_key = (ib, dc.get('index_count'), dc.get('start_index'), dc.get('base_vertex'))
+                if v1_key in seen_v1:
+                    continue
+                seen_v1.add(v1_key)
+                dc['vb0_resource'] = pv
+                dc['vb1_resource'] = pa
+                dc['blend_resource'] = pw
+                dc['apmi_mode'] = 'v1'
+                dc['vbs'] = {}
+                out.append(dc)
+            continue
+    return out
+
+
+def read_apmi_world_weights(filepath):
+    """APMI World 64-byte weight layout: 8 float weights + 8 uint32 bones."""
+    if not filepath or not os.path.exists(filepath):
+        return []
+    with open(filepath, 'rb') as f:
+        data = f.read()
+    n = len(data) // 64
+    out = []
+    for i in range(n):
+        off = i * 64
+        weights = struct.unpack_from('<8f', data, off)
+        bones = struct.unpack_from('<8I', data, off + 32)
+        out.append([(b, w) for b, w in zip(bones, weights) if w > 0.0001])
+    return out
+
+
+def read_apmi_tools_weights(filepath, vertex_count):
+    """APMI-Tools skin layout: 32-byte blocks of 4 float weights + 4 uint bones."""
+    if not filepath or not os.path.exists(filepath):
+        return []
+    with open(filepath, 'rb') as f:
+        data = f.read()
+    if vertex_count <= 0:
+        return []
+    blocks = max(1, (len(data) // vertex_count) // 32)
+    stride = blocks * 32
+    n = min(vertex_count, len(data) // stride)
+    out = []
+    for i in range(n):
+        vw = []
+        for b in range(blocks):
+            off = i * stride + b * 32
+            weights = struct.unpack_from('<4f', data, off)
+            bones = struct.unpack_from('<4I', data, off + 16)
+            vw.extend((bone, w) for bone, w in zip(bones, weights) if w > 0.0001)
+        out.append(vw)
+    return out
+
+
 def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_z=False, rot_x=0, rot_y=0, rot_z=0, uv_format="auto", game_format="auto", scale=1.0, ini_path=''):
     """Load vertex/UV/index data per IB."""
     # Find unique IBs and their associated VB resources
@@ -1720,6 +1830,13 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                 }
 
     mesh_data = {}
+
+    apmi_dc_map = {}
+    if game_format == 'apmi':
+        for _dc in draw_calls:
+            _ib = _dc.get('ib_resource')
+            if _ib and _dc.get('apmi_mode'):
+                apmi_dc_map[_ib] = _dc
 
     # Endfield: per-component bone id offsets + LOD remap tables
     ef_offsets, ef_remaps = ({}, {})
@@ -1745,6 +1862,11 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                 break
         if not uv_res:
             uv_res = vb_info.get('vb2') or vb_info.get('vb1')  # WWMI uses vb2 for texcoord
+
+        apmi_dc = apmi_dc_map.get(ib_name)
+        if apmi_dc is not None:
+            pos_res = apmi_dc.get('vb0_resource') or pos_res
+            uv_res = apmi_dc.get('vb1_resource') or uv_res
 
         # Verify UV resource is actually a texcoord buffer, not a blend buffer
         # (In XXMI format, both Blend and Texcoord can be on vb1 with different hashes)
@@ -1850,7 +1972,7 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
         positions = []
         if pos_res and _resolve_lookup(resolved, pos_res):
             r = _resolve_lookup(resolved, pos_res)
-            positions = read_positions(r['path'], r['stride'], mirror_x=mirror_x, mirror_y=mirror_y, mirror_z=mirror_z, rot_x=rot_x, rot_y=rot_y, rot_z=rot_z, scale=scale)
+            positions = read_positions(r['path'], r.get('stride') or 40, mirror_x=mirror_x, mirror_y=mirror_y, mirror_z=mirror_z, rot_x=rot_x, rot_y=rot_y, rot_z=rot_z, scale=scale)
 
         uvs = []
         if uv_res and _resolve_lookup(resolved, uv_res):
@@ -1892,6 +2014,8 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
         blend_res = None
         blend_offset = 0  # byte offset within stride for blend data (EF has UV+blend in same buffer)
         blend_stride_override = 0  # override stride for blend portion only
+        if apmi_dc is not None:
+            blend_res = apmi_dc.get('blend_resource')
 
         # Special case: Endfield blend data
         # EF components have a dedicated "*-Blend.buf" (uint16 weights +
@@ -2055,7 +2179,17 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
                 break
 
         blend_weights = []
-        if ef_blend_named and _resolve_lookup(resolved, ef_blend_named):
+        if game_format == 'apmi' and blend_res and _resolve_lookup(resolved, blend_res):
+            r = _resolve_lookup(resolved, blend_res)
+            mode = apmi_dc.get('apmi_mode') if apmi_dc else None
+            if mode == 'world':
+                blend_weights = read_apmi_world_weights(r['path'])
+            elif mode == 'tools':
+                blend_weights = read_apmi_tools_weights(r['path'], len(positions))
+            else:
+                blend_weights = read_blend_weights(r['path'], r.get('stride') or 32)
+            print(f"  [Migoto] Blend: APMI {mode} {blend_res} ({len(blend_weights)} verts)")
+        elif ef_blend_named and _resolve_lookup(resolved, ef_blend_named):
             r = _resolve_lookup(resolved, ef_blend_named)
             blend_weights = read_ef_blend_weights(r['path'], r['stride'] or 16)
             if not blend_weights and game_format == 'ef':
@@ -3440,6 +3574,99 @@ def build_texture_assignment_map(ini_path, ini_dir, resources, resolved, draw_ca
     return result
 
 
+def _apmi_texture_events(ini_path):
+    """Collect ps-t* resources in effect at each APMI draw (textual order)."""
+    blocks = {}
+    cur = None
+    with open(ini_path, 'r', encoding='utf-8', errors='ignore') as f:
+        for raw in f:
+            s = raw.strip()
+            if s.startswith('[') and s.endswith(']'):
+                cur = s[1:-1]
+                blocks.setdefault(cur, [])
+            elif cur is not None and s and not s.startswith(';'):
+                blocks[cur].append(s)
+
+    events = {}
+
+    def process(sec, state, bag, stack):
+        if sec in stack or sec not in blocks:
+            return
+        for s in blocks[sec]:
+            if s.startswith('run') and '=' in s:
+                target = s.split('=', 1)[1].strip()
+                process(target, state, bag, stack + [sec])
+                continue
+            if s.startswith('ps-t') and '=' in s:
+                key, val = s.split('=', 1)
+                key, val = key.strip(), val.strip()
+                res = val[4:].strip() if val.lower().startswith('ref ') else val
+                if res.startswith('Resource'):
+                    state[key] = res
+                    if ('saved' not in res.lower() and 'original' not in res.lower()
+                            and res not in bag):
+                        bag.append(res)
+                continue
+            low = s.lower()
+            if low.startswith('drawindexed') or low.startswith('draw '):
+                args = s.split('=', 1)[-1].split(',')
+                try:
+                    count = int(args[0].strip())
+                    start = int(args[1].strip()) if len(args) > 1 else 0
+                except Exception:
+                    continue
+                if count <= 0:
+                    continue
+                cands = list(dict.fromkeys(list(state.values()) + bag))
+                events.setdefault(sec, []).append((count, start, cands))
+                bag.clear()
+
+    for sec in list(blocks):
+        process(sec, {}, [], [])
+    return events
+
+
+def build_apmi_texture_map(ini_path, draw_calls, catalog, resolved, resources=None):
+    """Per-draw {draw_index: {tex_type: path}} for APMI command lists."""
+    events = _apmi_texture_events(ini_path)
+    counters = {}
+    result = {}
+    for idx, dc in enumerate(draw_calls):
+        if not dc.get('apmi_mode'):
+            continue
+        sec = dc.get('section') or ''
+        evs = events.get(sec, [])
+        p = counters.get(sec, 0)
+        cands = None
+        if p < len(evs) and evs[p][0] == dc.get('index_count') and evs[p][1] == dc.get('start_index'):
+            cands = evs[p][2]
+            counters[sec] = p + 1
+        if cands is None:
+            for e in evs:
+                if e[0] == dc.get('index_count') and e[1] == dc.get('start_index'):
+                    cands = e[2]
+                    break
+        if not cands:
+            continue
+        assign = {}
+        for res in cands:
+            r = _resolve_lookup(resolved, res)
+            if not r or not r.get('path') or not os.path.exists(r['path']):
+                continue
+            fp = r['path']
+            if not is_texture_file(fp):
+                continue
+            tex_type, _src, _conf = classify_texture_ex(
+                os.path.basename(fp), fp, (res,), probe=True)
+            if tex_type == 'alpha':
+                tex_type = 'materialmap'
+            if tex_type != 'unknown' and tex_type not in assign:
+                assign[tex_type] = fp
+        if assign:
+            result[idx] = assign
+    return result
+
+
 def get_temp_png_path(filepath, tag=''):
     """Stable, collision-free temp PNG path for a texture on disk."""
     import tempfile
@@ -3789,6 +4016,10 @@ _GIMI_VB1_BLEND_RE = re.compile(r'(?im)^\s*vb1\s*=\s*\S*blend\b')
 def detect_game_format_from_ini(ini_content):
     """Detect the game preset from INI text ('auto' when nothing matches)."""
     c = ini_content.lower()
+    # Azur Promilia / 蓝色星原 (APMI, both APMIv1 and APMI-Tools layouts).
+    if ('apmi' in c or 'azur promilia' in c or 'azurpromilia' in c
+            or ('resourcevertices' in c and 'resourceweights' in c)):
+        return 'apmi'
     # Explicit XXMI command-list markers.
     if 'commandlist\\efmiv1\\' in c or 'commandlist/efmiv1/' in c:
         return 'ef'
@@ -3865,6 +4096,7 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
             ('gi', '原神 / Genshin', '原神'),
             ('ww', '鸣潮 / Wuthering Waves', '鸣潮'),
             ('ef', '终末地 / Endfield', '明日方舟:终末地'),
+            ('apmi', '蓝色星原 / Azur Promilia', '蓝色星原：旅谣 / APMI'),
         ],
         default='auto',
     )
@@ -4020,14 +4252,21 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
             game_fmt = detect_game_format_from_ini(ini_content)
             print(f"  [Migoto] Game format: {game_fmt}")
 
+        if game_fmt == 'apmi':
+            _n_before = len(draw_calls)
+            draw_calls = _apmi_prepare_draw_calls(draw_calls, resolved)
+            print(f"  [Migoto] APMI: mapped {len(draw_calls)}/{_n_before} draw calls to static buffers")
+
         # Genshin / Star Rail dumps are Y-up and face the wrong way after
         # axis conversion. Rotate them into Blender's Z-up space by default
         # and mirror over X (with reversed winding) to fix left/right, like
         # the XXMI import preset. Output from other games is already Z-up.
-        upright_rot_x = math.pi / 2.0 if game_fmt in ('gi', 'sr') else 0.0
-        auto_mirror_x = bool(upright_rot_x)
+        upright_rot_x = math.pi / 2.0 if game_fmt in ('gi', 'sr', 'apmi') else 0.0
+        # APMI objects are exported with a +90° X rotation (no X mirror).
+        auto_mirror_x = game_fmt in ('gi', 'sr')
         if upright_rot_x:
             print("  [Migoto] Auto upright: +90° around X (Y-up -> Z-up)")
+        if auto_mirror_x:
             print("  [Migoto] Auto mirror: X (fix left-right orientation)")
 
         # Manual Mirror X toggles on top of the automatic correction.
@@ -4196,22 +4435,42 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
         else:
             print(f"  [Migoto] Special textures disabled (enable in import options to load LightMap/Normal/FX)")
 
+        # APMI: one CommandList section often contains many parts with different
+        # textures. Give every APMI draw its own material key / texture set.
+        if any(dc.get('apmi_mode') for dc in draw_calls):
+            apmi_tex = build_apmi_texture_map(ini_path, draw_calls, catalog, resolved, resources)
+            for idx, dc in enumerate(draw_calls):
+                if not dc.get('apmi_mode'):
+                    continue
+                key = f"{dc.get('section', '')}#apmi{idx}"
+                dc['tex_key'] = key
+                ta = apmi_tex.get(idx) or {}
+                if not self.load_special_textures:
+                    ta = {k: v for k, v in ta.items() if k == 'diffuse'}
+                if ta:
+                    tex_assign_map[key] = ta
+                    section_tex_map[key] = ta
+                    if ta.get('diffuse'):
+                        section_textures[key] = ta['diffuse']
+            print(f"  [Migoto] APMI texture assignments: {len(apmi_tex)} draw calls")
+
         # Create materials per draw call section
         materials = {}
         for dc in draw_calls:
             sec = dc.get('section', '')
-            if sec in materials:
+            mkey = dc.get('tex_key') or sec
+            if mkey in materials:
                 continue
-            tex_path = section_textures.get(sec)
+            tex_path = section_textures.get(mkey) or section_textures.get(sec)
             if not tex_path:
                 ib = dc.get('ib_resource', '')
                 tex_path = ib_textures.get(ib)
-            mat_name = f"{mod_name}_{safe_name(sec)}"
-            is_hair = 'hair' in sec.lower()
+            mat_name = f"{mod_name}_{safe_name(mkey)}"
+            is_hair = 'hair' in (sec + ' ' + str(dc.get('name', ''))).lower()
 
             # Merge: auto-classified slots first, explicit INI slot refs win
-            tex_assign = dict(section_tex_map.get(sec, {}))
-            for tex_type, fp in tex_assign_map.get(sec, {}).items():
+            tex_assign = dict(section_tex_map.get(mkey, {}) or section_tex_map.get(sec, {}))
+            for tex_type, fp in tex_assign_map.get(mkey, {}).items():
                 tex_assign.setdefault(tex_type, fp)
             if not tex_assign.get('diffuse') and tex_path:
                 tex_assign['diffuse'] = tex_path
@@ -4219,17 +4478,17 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                 tex_assign.pop('diffuse', None)
 
             if tex_assign and (len(tex_assign) > 1 or 'diffuse' not in tex_assign):
-                materials[sec] = make_material(mat_name, tex_assignments=tex_assign,
-                                               alpha=is_hair)
+                materials[mkey] = make_material(mat_name, tex_assignments=tex_assign,
+                                                alpha=is_hair)
                 types_str = ', '.join(f"{k}:{os.path.basename(v)}" for k, v in tex_assign.items())
                 print(f"  [Migoto] Material {mat_name} -> {types_str}")
             elif tex_assign:
-                materials[sec] = make_material(mat_name, diffuse=tex_assign.get('diffuse'),
-                                               alpha=is_hair)
+                materials[mkey] = make_material(mat_name, diffuse=tex_assign.get('diffuse'),
+                                                alpha=is_hair)
                 print(f"  [Migoto] Material {mat_name} -> "
                       f"{os.path.basename(tex_assign.get('diffuse') or '')}")
             else:
-                materials[sec] = make_material(mat_name, alpha=is_hair)
+                materials[mkey] = make_material(mat_name, alpha=is_hair)
 
         # Store texture assignments on collection for UI panel access
         coll['migoto_tex_assign'] = str(tex_assign_map) if tex_assign_map else '{}'
@@ -4268,7 +4527,7 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                     continue
 
                 # Material from IB
-                mat = materials.get(dc.get('section'))
+                mat = materials.get(dc.get('tex_key') or dc.get('section'))
 
                 obj, cnt = build_object(dc['name'], positions, uvs, tris, mat, coll,
                                         mirror_faces=net_mirror_x or self.mirror_y or self.mirror_z or self.flip_normals,
@@ -4278,11 +4537,11 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                     # Remember the INI slots so "Auto Fill Textures" can
                     # rebuild the whole material, not just the base colour.
                     obj['migoto_section'] = dc.get('section', '')
-                    dc_tex = section_textures.get(dc.get('section')) or \
+                    dc_tex = section_textures.get(dc.get('tex_key') or dc.get('section')) or \
                         ib_textures.get(dc.get('ib_resource')) or ''
                     if dc_tex:
                         obj['migoto_default_tex'] = dc_tex
-                    full_assign = dict(section_tex_map.get(dc.get('section'), {}))
+                    full_assign = dict(section_tex_map.get(dc.get('tex_key') or dc.get('section'), {}))
                     if full_assign:
                         obj['migoto_tex_assign'] = str(full_assign)
                     # Tag with variant condition
@@ -4319,7 +4578,10 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                             if ti * 3 + 2 < len(indices):
                                 tris.append((indices[ti*3], indices[ti*3+1], indices[ti*3+2]))
                 if tris:
-                    mat = materials.get(ib)
+                    if draws and draws[0].get('apmi_mode'):
+                        mat = materials.get(draws[0].get('tex_key') or draws[0].get('section'))
+                    else:
+                        mat = materials.get(ib)
                     md = _resolve_lookup(mesh_data, ib)
                     obj, cnt = build_object(f"{mod_name}_merged", positions, uvs, tris, mat, coll,
                                             mirror_faces=net_mirror_x or self.mirror_y or self.mirror_z or self.flip_normals,
@@ -4329,7 +4591,8 @@ class IMPORT_OT_3dmigoto(bpy.types.Operator, ImportHelper):
                         first_sec = draws[0].get('section', '') if draws else ''
                         obj['migoto_section'] = first_sec
                         obj['migoto_default_tex'] = ib_textures.get(ib) or ''
-                        merged_assign = dict(section_tex_map.get(first_sec, {}))
+                        merged_key = draws[0].get('tex_key') or first_sec if draws else first_sec
+                        merged_assign = dict(section_tex_map.get(merged_key, {}) or section_tex_map.get(first_sec, {}))
                         if merged_assign:
                             obj['migoto_tex_assign'] = str(merged_assign)
 

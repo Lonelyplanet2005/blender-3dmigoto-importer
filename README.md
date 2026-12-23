@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.13-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.14-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -22,6 +22,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 | 绝区零 / Zenless Zone Zero | ZZMI | ✅ | ✅ | ✅ |
 | 鸣潮 / Wuthering Waves | WWMI | ✅ | ✅ | ⚠️ 待优化 |
 | 明日方舟：终末地 / Arknights: Endfield | EFMI | ✅ | ✅ | ⚠️ 待优化 |
+| 蓝色星原：旅谣 / Azur Promilia | APMI / APMI-Tools | ✅ | ✅ | ✅ |
 
 ## 功能 / Features
 
@@ -29,7 +30,8 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 - 直接导入 `.ini`（自动解析 `.buf` / `.ib` / `.dds`），支持 ZIP / RAR / 7z 与文件夹
 - 游戏格式自动检测或手动指定；自动缩放（包围盒 → 约 1.7m 人形高度）、手动缩放、旋转/镜像
 - 按 draw call 自动拆分部件；「翻转面朝向」默认关闭（WW/EF 法线不对时可手动开启）
-- 原神 / 崩铁模型默认自动摆正为 Z 轴向上、脚底落在 XY 平面上，并自动校正左右镜像（其他游戏保持原坐标）
+- 原神 / 崩铁模型默认自动摆正为 Z 轴向上、脚底落在 XY 平面上，并自动校正左右镜像；蓝色星原也会自动摆正（不镜像）；其他游戏保持原坐标
+- **蓝色星原 APMI**：支持 APMI World（`ResourceVertices/Attributes/Weights/Indices` + 计算着色器 skinning）、旧版 APMI v1（`Position/Blend/VB1/IB`）和 APMI-Tools（`Rest/Skin/UV/Index`）三条管线；读取 8 影响或 4 影响权重，按 draw call 单独分配材质和贴图
 - GIMI 拆分部件按完整资源名配对 Position / Texcoord / Blend，不再把第一个顶点流套给所有部件；缺少显式 `ib` 时使用同名打包 IB
 
 ### 贴图
@@ -149,6 +151,14 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.14 — 支持蓝色星原 / Azur Promilia (APMI)
+- 新增蓝色星原 APMI 自动检测和 `蓝色星原 / Azur Promilia` 游戏选项
+- 支持 APMI World：`ResourceVerticesNNN` (40 字节：位置/法线/切线)、`ResourceAttributesNNN` (UV)、`ResourceWeightsNNN` (64 字节，8 权重 + 8 骨骼索引)、`ResourceIndicesNNN`
+- 支持旧版 APMI v1：`Position.buf` / `Blend.buf` / `VB1.buf` / `IB.buf`
+- 支持 APMI-Tools（如「枫糖」）：`Rest.buf` / `Skin.buf` / `UV.buf` / `Index.buf`，自动按顶点数识别 4/8 影响 Skin
+- 蓝色星原 MOD 同一个 CommandList 下多个 draw 现在按 draw call 拆分材质与贴图；支持命令列表内联贴图和 `CommandListBind...` 绑定的贴图
+- 蓝色星原模型默认自动 Y-up → Z-up 摆正（不镜像 X）
 
 ### v3.26.13 — 提取MMD骨架默认不保留任何网格
 - 弹窗中所有网格默认不勾选「保留」；需要保留的网格请手动点「保留」
