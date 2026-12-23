@@ -20,8 +20,8 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 | 原神 / Genshin Impact | XXMI | ✅ | ✅ | ✅ |
 | 崩坏：星穹铁道 / Honkai: Star Rail | XXMI | ✅ | ✅ | ✅ |
 | 绝区零 / Zenless Zone Zero | ZZMI | ✅ | ✅ | ✅ |
-| 鸣潮 / Wuthering Waves | WWMI | ✅ | ✅ | ⚠️ 待优化 |
-| 明日方舟：终末地 / Arknights: Endfield | EFMI | ✅ | ✅ | ⚠️ 待优化 |
+| 鸣潮 / Wuthering Waves | WWMI | ✅ | ✅ | ✅ |
+| 明日方舟：终末地 / Arknights: Endfield | EFMI | ✅ | ✅ | ✅ |
 | 蓝色星原：旅谣 / Azur Promilia | APMI / APMI-Tools | ✅ | ✅ | ✅ |
 
 ## 功能 / Features
@@ -108,7 +108,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 1. 先选中骨架，再按住 `Shift` 选中网格（让**网格成为活动对象**）。
 2. 在「顶点组」面板顶点组列表上方点 **🤖 自动匹配 / Auto Match**。
 3. 插件会按位置把未屏蔽的骨骼匹配到最近的顶点组，并把顶点组改名为骨骼名；绑定成功后会自动添加 Armature 修改器和父级关联。
-4. 如果自动匹配效果不对，可 `Ctrl+Z` 撤销，或改用下面的手动绑定。
+4. 如果自动匹配效果不佳，不需要先 `Ctrl+Z` 撤销，可以直接继续使用下面的手动绑定调整顶点组。
 
 #### 方式二：手动绑定
 
@@ -140,12 +140,10 @@ blender-3dmigoto-importer/
 - 不支持骨骼动画曲线、Blend Shape（变形目标）
 - 终末地默认只导 LOD0
 - INI 里复杂嵌套条件可能解析不全（游戏开关面板只覆盖常见写法）
-- **⚠️ 鸣潮 / 终末地权重质量待解决**：鸣潮 Blend 每顶点最多 8 个 R8 影响、终末地骨骼编号是部件局部编号；虽然已做权重归一化，绑定 MMD 骨架后仍会出现“权重散成多块”的现象
 - 少数 DDS 编码 Blender 无法原生读取，会退化为 PNG 转换
 
 ### 路线图 / TODO
 
-- [ ] 鸣潮 / 终末地权重：限制每顶点影响数（前 4 强）、按部件独立做骨段匹配
 - [ ] 批量自动绑定：`Bone_N` → MMD 骨骼全局映射（左右对称 + 父子层级约束）
 - [ ] 从 MMD 官方模型传递权重（Data Transfer）补全缺失部件
 - [ ] 更多 DDS 编码的兜底解码
