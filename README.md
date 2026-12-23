@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.26.15-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.26.16-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -151,6 +151,13 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.26.16 — 修复鸣潮 / 终末地的权重解析
+- 鸣潮：新增专用 R8_UINT 权重解析（stride 8 = 4 影响、stride 16 = 8 影响）；修复错误选中“全字节骨索引等权”格式导致每顶点权重散到多个骨的问题
+- 鸣潮：骨索引 0 作为合法根骨保留，不再丢掉其权重
+- 终末地：修复 `*_Index` IB 无法匹配对应 Blend 而回退到第一个 Blend 的问题（多个部件曾共用同一套权重）
+- 终末地：优先使用 draw call 的 `vb2` 权重缓冲，并兼容没有独立 Blend 的旧 EFMI 格式（`R16G16B16A16_UNORM`）
+- 终末地：修复 bone / weight 在 bone 0 处错位并丢失根骨 0 权重的问题
 
 ### v3.26.15 — 修复蓝色星原旧版 APMI 的 UV / 贴图映射
 - UV 自动检测对 APMI 允许平铺坐标（0–1 之外），修复旧版 APMI 的 VB1 `half@4`（U 范围 0–2）被误判成 `f32@8` 的问题

@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.26.15
+3Dmigoto/XXMI Model Importer for Blender v3.26.16
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 26, 15),
+    "version": (3, 26, 16),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -413,7 +413,7 @@ def _find_ef_blend_resource(ib_name, resolved):
     """Endfield: the component's dedicated "*-Blend.buf" resource."""
     def norm(text):
         t = (text or '').lower().replace('resource', '').replace('_', '')
-        for suffix in ('aib', 'bib', 'ib', 'cs', 'position', 'texcoord', 'blend'):
+        for suffix in ('aib', 'bib', 'index', 'ib', 'cs', 'position', 'texcoord', 'blend'):
             if t.endswith(suffix) and len(t) > len(suffix):
                 t = t[:-len(suffix)]
                 break
@@ -446,29 +446,59 @@ class _WeightNormalizer:
         self.count = max(2, min(4, vertex_groups))
 
     def parse(self, bone_vals, weight_vals=None):
-        bones = []
-        for b in bone_vals[:self.count]:
-            if 0 < b < 4096:
-                bones.append(b)
-        if not bones:
-            return []
         if weight_vals is None:
-            # rigid binding: the first index is the bone
-            return [(bones[0], 1.0)]
-        weights = []
-        for k in range(len(bones)):
-            raw = weight_vals[k] if k < len(weight_vals) else 0
-            weights.append(raw)
-        total = sum(weights)
-        if total <= 0:
-            return [(bones[0], 1.0)]
-        out = []
-        for bone, raw in zip(bones, weights):
+            # rigid binding: the first valid index is the bone
+            for b in bone_vals[:self.count]:
+                if 0 <= b < 4096:
+                    return [(b, 1.0)]
+            return []
+        # Pair each bone with its ORIGINAL weight slot.  Deleting zero
+        # indices before pairing (as the old code did) shifted every weight
+        # after a zero slot onto the wrong bone.  Bone 0 is the root bone.
+        pairs = []
+        for i, b in enumerate(bone_vals[:self.count]):
+            if b < 0 or b >= 4096:
+                continue
+            raw = weight_vals[i] if i < len(weight_vals) else 0
             if raw > 0:
-                out.append((bone, raw / total))
-        if not out:
-            out = [(bones[0], 1.0)]
-        return out
+                pairs.append((b, raw))
+        if not pairs:
+            for b in bone_vals[:self.count]:
+                if 0 <= b < 4096:
+                    return [(b, 1.0)]
+            return []
+        total = sum(w for _, w in pairs)
+        return [(b, w / total) for b, w in pairs]
+
+
+def read_ww_blend_weights(filepath, stride=16):
+    """Wuthering Waves R8_UINT blend buffer.
+
+    stride 8 / 16: first half = uint8 bone indices, second half = uint8
+    weights (0-255).  Bone 0 is the root bone and is valid.
+    """
+    if not filepath or not os.path.exists(filepath):
+        return []
+    with open(filepath, 'rb') as f:
+        data = f.read()
+    if stride < 2:
+        return []
+    n = len(data) // stride
+    half = stride // 2
+    out = []
+    for i in range(n):
+        off = i * stride
+        pairs = []
+        for j in range(half):
+            b = data[off + j]
+            w = data[off + half + j] / 255.0
+            if w > 0.001:
+                pairs.append((b, w))
+        total = sum(w for _, w in pairs)
+        if total > 0:
+            pairs = [(b, w / total) for b, w in pairs]
+        out.append(pairs)
+    return out
 
 
 def read_ef_blend_weights(filepath, stride, byte_offset=0, vertex_groups=4):
@@ -511,9 +541,6 @@ def read_ef_blend_weights(filepath, stride, byte_offset=0, vertex_groups=4):
                 result.append([])
                 continue
             bvals = [_bone_at(base, 8, k) for k in range(4)]
-            if not any(bvals):
-                result.append([])
-                continue
             wvals = [_weights_at(base, 0, k) for k in range(4)]
             result.append(norm.parse(bvals, wvals))
         nonempty = sum(1 for v in result if v)
@@ -2031,6 +2058,11 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
             ef_blend_named = _find_ef_blend_resource(ib_name, resolved)
             if ef_blend_named:
                 print(f"  [Migoto] Blend: EF member buffer = {ef_blend_named}")
+            elif not blend_res and vb_info.get('vb2') and _resolve_lookup(resolved, vb_info['vb2']):
+                # Older EFMI mods have no separate *Blend resource: slot vb2
+                # (R16G16B16A16_UNORM / stride 16) is the weight + bone buffer.
+                blend_res = vb_info['vb2']
+                print(f"  [Migoto] Blend: EF VB2 weight buffer = {blend_res}")
 
         # EF uses VB0/VB1/VB2 with varying strides per component.
         # No explicit blend buffer in INI - must find it by analyzing binary data.
@@ -2195,23 +2227,28 @@ def load_mesh_data(resolved, draw_calls, mirror_x=False, mirror_y=False, mirror_
             else:
                 blend_weights = read_blend_weights(r['path'], r.get('stride') or 32)
             print(f"  [Migoto] Blend: APMI {mode} {blend_res} ({len(blend_weights)} verts)")
-        elif ef_blend_named and _resolve_lookup(resolved, ef_blend_named):
-            r = _resolve_lookup(resolved, ef_blend_named)
-            blend_weights = read_ef_blend_weights(r['path'], r['stride'] or 16)
-            if not blend_weights and game_format == 'ef':
+        elif game_format == 'ef' and (blend_res or ef_blend_named) and _resolve_lookup(resolved, blend_res or ef_blend_named):
+            ef_used = blend_res or ef_blend_named
+            r = _resolve_lookup(resolved, ef_used)
+            blend_weights = read_ef_blend_weights(r['path'], r.get('stride') or 16)
+            if not blend_weights:
                 print("  [Migoto] Blend: EF uint16 layout not detected, "
                       "trying generic reader")
-                fallback_stride = r['stride'] or 16
+                fallback_stride = r.get('stride') or 16
                 blend_weights = read_blend_weights(r['path'], fallback_stride)
             if blend_weights:
                 non_empty = sum(1 for v in blend_weights if v)
-                print(f"  [Migoto] Blend: {ef_blend_named} "
+                print(f"  [Migoto] Blend: {ef_used} "
                       f"({len(blend_weights)} verts, {non_empty} weighted)")
         elif blend_res and _resolve_lookup(resolved, blend_res):
             r = _resolve_lookup(resolved, blend_res)
             actual_stride = blend_stride_override if blend_stride_override > 0 else r['stride']
             print(f"  [Migoto] Blend: reading {blend_res} (stride={actual_stride}, offset={blend_offset}, path={r['path']})")
-            blend_weights = read_blend_weights(r['path'], actual_stride, byte_offset=blend_offset)
+            if game_format == 'ww' and actual_stride in (8, 16):
+                blend_weights = read_ww_blend_weights(r['path'], actual_stride)
+                print(f"  [Migoto] Blend WW: R8_UINT layout, {actual_stride // 2} influences")
+            else:
+                blend_weights = read_blend_weights(r['path'], actual_stride, byte_offset=blend_offset)
             if blend_weights:
                 print(f"  [Migoto] Blend: {blend_res} ({len(blend_weights)} verts, stride={actual_stride})")
             else:
