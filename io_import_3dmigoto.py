@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.27.2
+3Dmigoto/XXMI Model Importer for Blender v3.27.3
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 27, 2),
+    "version": (3, 27, 3),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -5282,8 +5282,10 @@ class MIGOTO_UL_physics_weights(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
-            row.prop(item, 'selected', text='')
-            row.label(text=item.name, icon='GROUP_VERTEX')
+            op = row.operator('migoto.physics_toggle_weight', text=item.name,
+                              icon='CHECKBOX_HLT' if item.selected else 'CHECKBOX_DEHLT',
+                              depress=item.selected)
+            op.group_name = item.name
             row.label(text=f'{item.vertex_count} 顶点')
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
@@ -7271,6 +7273,28 @@ class MIGOTO_OT_physics_scan_groups(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class MIGOTO_OT_physics_toggle_weight(bpy.types.Operator):
+    """点击列表项立即切换并重新叠加显示权重"""
+    bl_idname = "migoto.physics_toggle_weight"
+    bl_label = "切换物理权重预览 / Toggle Weight Preview"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    group_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        st = context.scene.migoto_physics_state
+        item = next((it for it in st.items if it.name == self.group_name), None)
+        if item is None:
+            return {'CANCELLED'}
+        item.selected = not item.selected
+        if any(it.selected for it in st.items):
+            result = bpy.ops.migoto.physics_preview_weights()
+            return {'FINISHED'} if 'FINISHED' in result else {'CANCELLED'}
+        result = bpy.ops.migoto.physics_clear_preview()
+        st.last_report = '未选择顶点组（叠加预览已清除）'
+        return {'FINISHED'} if 'FINISHED' in result else {'CANCELLED'}
+
+
 class MIGOTO_OT_physics_preview_weights(bpy.types.Operator):
     """把勾选的多个顶点组权重相加，生成预览并进入权重绘制查看"""
     bl_idname = "migoto.physics_preview_weights"
@@ -7415,28 +7439,60 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
             n += 1
         used.add(anchor_name)
 
-        for i, d in enumerate(descs):
+        # Connected chain geometry: a child's head is exactly its parent's
+        # tail (and the root head is the anchor tail), so the result is a
+        # head-to-tail bone chain instead of disconnected capsule centres.
+        order = []
+        seen_order = set()
+
+        def _visit(i):
+            if i in seen_order:
+                return
+            seen_order.add(i)
             pi = parents.get(i)
             if pi is not None:
-                vv = d['centroid'] - descs[pi]['centroid']
+                _visit(pi)
+            order.append(i)
+
+        for i in range(len(descs)):
+            _visit(i)
+
+        for i in order:
+            d = descs[i]
+            pi = parents.get(i)
+            if pi is None:
+                axis = d['axes'][:, 0].astype(np.float64).copy()
+                an = float(np.linalg.norm(axis))
+                if an < 1e-8:
+                    axis = np.array([0.0, 0.0, 1.0])
+                    an = 1.0
+                axis = axis / an
+                root_len = float(np.clip(float(d['extents'][0]) * 0.45, 0.02, 0.30))
+                d['bone_tail'] = d['centroid'].copy()
+                d['bone_head'] = d['centroid'] - axis * root_len
             else:
-                vv = d['axes'][:, 0].copy()
-            norm = float(np.linalg.norm(vv))
-            if norm < 1e-8:
-                vv = d['axes'][:, 0]
-                norm = float(np.linalg.norm(vv))
-            if norm < 1e-8:
-                vv = np.array([0.0, 0.0, 1.0])
-                norm = 1.0
-            vv = vv / norm
-            length = float(np.clip(d['extents'][0] * 0.45, 0.02, 0.30))
-            d['bone_dir'] = vv
-            d['bone_len'] = length
-            d['bone_head'] = d['centroid'] - vv * (length * 0.5)
-            d['bone_tail'] = d['centroid'] + vv * (length * 0.5)
-        anchor_head = descs[root_idx]['bone_head'].copy()
-        anchor_len = float(np.clip(descs[root_idx]['bone_len'] * 0.6, 0.02, 0.15))
-        anchor_tail = anchor_head + descs[root_idx]['bone_dir'] * anchor_len
+                head = descs[pi]['bone_tail'].copy()
+                vec = d['centroid'] - head
+                dist = float(np.linalg.norm(vec))
+                if dist < 0.02:
+                    axis = d['axes'][:, 0].astype(np.float64)
+                    an = float(np.linalg.norm(axis))
+                    if an < 1e-8:
+                        axis = np.array([0.0, 0.0, 1.0])
+                        an = 1.0
+                    tail = head + (axis / an) * 0.02
+                else:
+                    tail = d['centroid'].copy()
+                d['bone_head'] = head
+                d['bone_tail'] = tail
+            vec = d['bone_tail'] - d['bone_head']
+            ln = float(np.linalg.norm(vec))
+            d['bone_dir'] = vec / ln if ln > 1e-8 else np.array([0.0, 0.0, 1.0])
+            d['bone_len'] = max(ln, 1e-5)
+        root = descs[root_idx]
+        anchor_len = float(np.clip(root['bone_len'] * 0.6, 0.02, 0.15))
+        anchor_tail = root['bone_head'].copy()
+        anchor_head = anchor_tail - root['bone_dir'] * anchor_len
 
         # Create the new bones in the MMD armature.
         view_layer = context.view_layer
@@ -7477,7 +7533,7 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
                 continue
             pi = parents.get(i)
             eb.parent = anchor_eb if pi is None else ebs.get(descs[pi]['new_name'])
-            eb.use_connect = False
+            eb.use_connect = True
         bpy.ops.object.mode_set(mode='OBJECT')
 
         # Move the selected vertex groups onto the generated physics bones.
@@ -7517,6 +7573,9 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
         }
 
         bodies = {}
+        collision_group = int(max(0, min(15, st.collision_group)))
+        no_collide_same_group = [False] * 16
+        no_collide_same_group[collision_group] = True
         for i, d in enumerate(descs):
             shape = d['shape']
             ext = d['extents']
@@ -7549,8 +7608,8 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
                 rotation=eul,
                 size=size,
                 dynamics_type=2,
-                collision_group_number=int(st.collision_group),
-                collision_group_mask=[False] * 16,
+                collision_group_number=collision_group,
+                collision_group_mask=no_collide_same_group,
                 name=d['new_name'] + '_Rigid',
                 name_e=d['new_name'] + '_Rigid',
                 bone=d['new_name'],
@@ -7567,7 +7626,8 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
             bodies[i] = body
 
         anchor_r = float(np.clip(float(descs[root_idx]['extents'][0]) * 0.2, 0.05, 0.15))
-        anchor_loc = rg_inv @ (arm_mw @ Vector(anchor_head))
+        anchor_center = (anchor_head + anchor_tail) * 0.5
+        anchor_loc = rg_inv @ (arm_mw @ Vector(anchor_center))
         anchor_body = FnRigidBody.new_rigid_body_object(context, rigid_group)
         FnRigidBody.setup_rigid_body_object(
             obj=anchor_body,
@@ -7576,7 +7636,7 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
             rotation=Euler((0.0, 0.0, 0.0)),
             size=Vector((anchor_r, 0.0, 0.0)),
             dynamics_type=0,
-            collision_group_number=int(st.collision_group),
+            collision_group_number=collision_group,
             collision_group_mask=[True] * 16,
             name=anchor_name + '_Rigid',
             name_e=anchor_name + '_Rigid',
@@ -9151,9 +9211,8 @@ class MIGOTO_PT_physics(bpy.types.Panel):
             )
             n_sel = sum(1 for it in st.items if it.selected)
             layout.label(text=f'已选 / Selected: {n_sel} / {len(st.items)}', icon='INFO')
+            layout.label(text='点击顶点组项即自动叠加显示；再次点击取消', icon='INFO')
             row = layout.row(align=True)
-            row.operator('migoto.physics_preview_weights',
-                         text='叠加显示权重 / Preview', icon='GROUP_VERTEX')
             row.operator('migoto.physics_clear_preview',
                          text='清除预览 / Clear', icon='X')
         else:
@@ -9243,6 +9302,7 @@ classes = (
     MIGOTO_OT_delete_bone,
     MIGOTO_OT_delete_all_non_mmd,
     MIGOTO_OT_physics_scan_groups,
+    MIGOTO_OT_physics_toggle_weight,
     MIGOTO_OT_physics_preview_weights,
     MIGOTO_OT_physics_clear_preview,
     MIGOTO_OT_physics_generate,
