@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.29.0
+3Dmigoto/XXMI Model Importer for Blender v3.29.1
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 29, 0),
+    "version": (3, 29, 1),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7757,14 +7757,14 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
                 bname = ''
             if bname and bname not in all_body_by_bone:
                 all_body_by_bone[bname] = obj
-        existing_pairs = set()
+        existing_joints = {}
         for obj in bpy.data.objects:
             if getattr(obj, 'mmd_type', '') != 'JOINT':
                 continue
             try:
                 c = obj.rigid_body_constraint
                 if c is not None and c.object1 is not None and c.object2 is not None:
-                    existing_pairs.add((c.object1.name, c.object2.name))
+                    existing_joints.setdefault((c.object1.name, c.object2.name), []).append(obj)
             except Exception:
                 pass
 
@@ -7792,12 +7792,16 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
         bodies = {}
         desc_by_name = {}
         created_bodies = 0
+        updated_bodies = 0
         for d in descs:
             name = d['group']
             desc_by_name[name] = d
             if name in all_body_by_bone:
-                bodies[name] = all_body_by_bone[name]
-                continue
+                body = all_body_by_bone[name]
+                updated_bodies += 1
+            else:
+                body = FnRigidBody.new_rigid_body_object(context, rigid_group)
+                created_bodies += 1
             shape = _physics_shape_for(d, st.batch_name, st.shape)
             ext = d['extents']
             if shape == 'CAPSULE':
@@ -7820,7 +7824,6 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             q_world = arm_q @ q_arm
             eul = (rg_q_inv @ q_world).to_euler('YXZ')
             loc = rg_inv @ (arm_mw @ Vector(d['centroid']))
-            body = FnRigidBody.new_rigid_body_object(context, rigid_group)
             FnRigidBody.setup_rigid_body_object(
                 obj=body,
                 shape_type=shape_int[shape],
@@ -7845,7 +7848,6 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
                 pass
             bodies[name] = body
             all_body_by_bone[name] = body
-            created_bodies += 1
 
         try:
             display_size = float(FnModel.get_empty_display_size(root_obj))
@@ -7856,12 +7858,12 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
         stiff = float(st.stiffness)
         anchors = {}
         created_anchors = 0
+        updated_anchors = 0
         created_joints = 0
+        updated_joints = 0
 
         def _anchor_for(parent_name, child_name):
-            nonlocal created_anchors
-            if parent_name in all_body_by_bone:
-                return all_body_by_bone[parent_name]
+            nonlocal created_anchors, updated_anchors
             if parent_name in anchors:
                 return anchors[parent_name]
             child_body = bodies.get(child_name)
@@ -7875,6 +7877,34 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             except Exception:
                 return None
             a_loc = rg_inv @ (arm_mw @ child_bone.head_local)
+            existing = all_body_by_bone.get(parent_name)
+            if existing is not None:
+                if 'PhysAnchor_Rigid' in existing.name:
+                    FnRigidBody.setup_rigid_body_object(
+                        obj=existing,
+                        shape_type=shape_int.get(a_shape, rb_mod.SHAPE_SPHERE),
+                        location=a_loc,
+                        rotation=a_rot,
+                        size=a_size,
+                        dynamics_type=0,
+                        collision_group_number=collision_group,
+                        collision_group_mask=[True] * 16,
+                        name=parent_name + '_PhysAnchor_Rigid',
+                        name_e=parent_name + '_PhysAnchor_Rigid',
+                        bone=parent_name,
+                        friction=float(st.friction),
+                        mass=float(st.mass),
+                        angular_damping=float(st.angular_damping),
+                        linear_damping=float(st.linear_damping),
+                        bounce=float(st.bounce),
+                    )
+                    try:
+                        existing.hide_set(True)
+                    except Exception:
+                        pass
+                    updated_anchors += 1
+                anchors[parent_name] = existing
+                return existing
             anchor = FnRigidBody.new_rigid_body_object(context, rigid_group)
             FnRigidBody.setup_rigid_body_object(
                 obj=anchor,
@@ -7904,15 +7934,37 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             return anchor
 
         def _add_joint(jname, body_a, body_b, loc_arm, shape):
-            nonlocal created_joints
+            nonlocal created_joints, updated_joints
             pair = (body_a.name, body_b.name)
-            if pair in existing_pairs:
-                return
-            joint = FnRigidBody.new_joint_object(context, joint_group, display_size)
             base_lim = 0.17 if shape == 'BOX' else 0.26
             lim = max(0.02, base_lim * (1.0 - 0.55 * stiff))
             spring = 50.0 * stiff
             jloc = jg_inv @ (arm_mw @ Vector(loc_arm))
+            old_joints = existing_joints.get(pair, [])
+            for old_joint in old_joints:
+                FnRigidBody.setup_joint_object(
+                    old_joint,
+                    location=jloc,
+                    rotation=Euler((0.0, 0.0, 0.0)),
+                    rigid_a=body_a,
+                    rigid_b=body_b,
+                    maximum_location=Vector((0.0, 0.0, 0.0)),
+                    minimum_location=Vector((0.0, 0.0, 0.0)),
+                    maximum_rotation=Euler((lim, 0.0, lim)),
+                    minimum_rotation=Euler((-lim, 0.0, -lim)),
+                    spring_angular=Vector((spring, 0.0, spring)),
+                    spring_linear=Vector((0.0, 0.0, 0.0)),
+                    name=jname,
+                    name_e=jname,
+                )
+                try:
+                    old_joint.hide_set(True)
+                except Exception:
+                    pass
+                updated_joints += 1
+            if old_joints:
+                return
+            joint = FnRigidBody.new_joint_object(context, joint_group, display_size)
             FnRigidBody.setup_joint_object(
                 joint,
                 location=jloc,
@@ -7932,7 +7984,7 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
                 joint.hide_set(True)
             except Exception:
                 pass
-            existing_pairs.add(pair)
+            existing_joints[pair] = [joint]
             created_joints += 1
 
         for name, d in desc_by_name.items():
@@ -7948,8 +8000,9 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             shape = _physics_shape_for(d, st.batch_name, st.shape)
             _add_joint(f'{st.batch_name}_J_{name}', pbody, bodies[name], b.head_local, shape)
 
-        st.last_report = (f'已为选中骨骼生成：新刚体 {created_bodies}，锚点 {created_anchors}，'
-                          f'关节 {created_joints}（已存在的跳过）')
+        st.last_report = (f'已为选中骨骼应用设置：新刚体 {created_bodies}，更新刚体 {updated_bodies}，'
+                          f'新锚点 {created_anchors}，更新锚点 {updated_anchors}，'
+                          f'新关节 {created_joints}，更新关节 {updated_joints}')
         return {'FINISHED'}
 
 
@@ -9974,8 +10027,8 @@ class MIGOTO_PT_physics(bpy.types.Panel):
         row.scale_y = 1.2
         row.enabled = len(selected_bones) > 0
         row.operator('migoto.physics_generate_rigid_for_selected',
-                     text='为选中骨骼生成刚体 / Generate Rigid', icon='PHYSICS')
-        wbox.label(text='只按骨骼几何生成，不依赖权重；可在任意阶段执行', icon='INFO')
+                     text='生成/更新选中骨骼刚体 / Generate or Update Rigid', icon='PHYSICS')
+        wbox.label(text='只按骨骼几何；再次执行会把当前设置应用到已有刚体', icon='INFO')
 
         box = layout.box()
         box.label(text='生成设置 / Generate Settings', icon='SETTINGS')
