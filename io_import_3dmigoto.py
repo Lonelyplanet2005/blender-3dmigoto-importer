@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.27.5
+3Dmigoto/XXMI Model Importer for Blender v3.28.0
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 27, 5),
+    "version": (3, 28, 0),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -5273,6 +5273,13 @@ class MIGOTO_PG_physics_state(bpy.types.PropertyGroup):
         description="MMD 碰撞组 0-15；头发常用 5，裙摆常用 7")
     last_report: bpy.props.StringProperty(name="上次结果", default='')
     preview_mesh: bpy.props.StringProperty(name="预览网格", default='')
+    manual_start: bpy.props.FloatVectorProperty(
+        name="起点 / Start", size=3, subtype='XYZ', default=(0.0, 0.0, 1.0))
+    manual_end: bpy.props.FloatVectorProperty(
+        name="终点 / End", size=3, subtype='XYZ', default=(0.0, 0.0, 0.6))
+    manual_count: bpy.props.IntProperty(
+        name="骨骼数量 / Count", default=5, min=2, max=64,
+        description="从起点到终点平均分成多少根等长骨链")
 
 
 class MIGOTO_UL_physics_weights(bpy.types.UIList):
@@ -7327,6 +7334,556 @@ def _physics_shape_for(desc, batch_name, mode):
     return 'CAPSULE' if ratio >= 1.8 else 'BOX'
 
 
+def _physics_selected_bone_names(arm):
+    names = []
+    if arm is None or arm.type != 'ARMATURE':
+        return names
+    try:
+        for pb in arm.pose.bones:
+            if getattr(pb, 'select', False) or getattr(pb.bone, 'select', False):
+                if pb.name not in names:
+                    names.append(pb.name)
+    except Exception:
+        pass
+    if not names:
+        try:
+            for bone in arm.data.bones:
+                if getattr(bone, 'select', False) and bone.name not in names:
+                    names.append(bone.name)
+        except Exception:
+            pass
+    return names
+
+
+def _physics_active_bone_name(arm):
+    if arm is None or arm.type != 'ARMATURE':
+        return ''
+    try:
+        active = arm.data.bones.active
+        if active is not None:
+            return active.name
+    except Exception:
+        pass
+    names = _physics_selected_bone_names(arm)
+    return names[0] if names else ''
+
+
+class MIGOTO_OT_physics_pick_point(bpy.types.Operator):
+    """在 3D 视图左键拾取起点或终点（也可以直接在面板里输入坐标）"""
+    bl_idname = "migoto.physics_pick_point"
+    bl_label = "拾取物理点 / Pick Physics Point"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    target: bpy.props.StringProperty(default='start')
+
+    def invoke(self, context, event):
+        area = context.area
+        if area is None or area.type != 'VIEW_3D':
+            self.report({'WARNING'}, '请在 3D 视图中使用')
+            return {'CANCELLED'}
+        region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+        if region is None:
+            self.report({'WARNING'}, '找不到 3D 视图窗口')
+            return {'CANCELLED'}
+        self._region = region
+        try:
+            context.window.cursor_modal_set('CROSSHAIR')
+            context.workspace.status_text_set('左键：拾取点 | Esc / 右键：取消')
+        except Exception:
+            pass
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def _end(self, context):
+        try:
+            context.window.cursor_modal_restore()
+            context.workspace.status_text_set(None)
+        except Exception:
+            pass
+
+    def modal(self, context, event):
+        if event.type in {'ESC', 'RIGHTMOUSE'}:
+            self._end(context)
+            return {'CANCELLED'}
+        if event.type != 'LEFTMOUSE' or event.value != 'PRESS':
+            return {'RUNNING_MODAL'}
+        try:
+            from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
+            region = self._region
+            coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+            origin = region_2d_to_origin_3d(region, region.data, coord)
+            direction = region_2d_to_vector_3d(region, region.data, coord)
+            depsgraph = context.evaluated_depsgraph_get()
+            hit, loc, _normal, _index, _obj, _matrix = context.scene.ray_cast(
+                depsgraph, origin, direction, distance=1e10)
+            if not hit:
+                cursor = context.scene.cursor.location
+                denom = direction.length_squared
+                t = (cursor - origin).dot(direction) / denom if denom > 1e-12 else 10.0
+                if t <= 0.0:
+                    t = 10.0
+                loc = origin + direction * t
+            st = context.scene.migoto_physics_state
+            if self.target == 'end':
+                st.manual_end = loc
+                st.last_report = '已拾取终点；再点生成等长骨链'
+            else:
+                st.manual_start = loc
+                st.last_report = '已拾取起点；再拾取终点'
+        except Exception as exc:
+            self._end(context)
+            self.report({'ERROR'}, f'拾取失败: {exc}')
+            return {'CANCELLED'}
+        self._end(context)
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_physics_make_manual_chain(bpy.types.Operator):
+    """按起点/终点和数量生成相连等长骨链，第一根骨以活动骨骼为父级"""
+    bl_idname = "migoto.physics_make_manual_chain"
+    bl_label = "生成等长骨链 / Create Equal Bone Chain"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from mathutils import Vector
+        mesh_obj = _physics_active_mesh(context)
+        arm = _armature_for_mesh(context, mesh_obj) if mesh_obj is not None else None
+        if arm is None:
+            arm = _active_armature(context)
+        if arm is None:
+            self.report({'ERROR'}, '找不到骨架；请先选中 MMD 骨架网格')
+            return {'CANCELLED'}
+        st = context.scene.migoto_physics_state
+        prev_active = context.view_layer.objects.active
+        parent_name = _physics_active_bone_name(arm)
+        parent_bone = arm.data.bones.get(parent_name) if parent_name else None
+        if parent_bone is None:
+            self.report({'ERROR'}, '请先在骨架里选中一根现有的父骨骼')
+            return {'CANCELLED'}
+        inv = arm.matrix_world.inverted()
+        start = inv @ Vector(st.manual_start)
+        end = inv @ Vector(st.manual_end)
+        delta = end - start
+        if delta.length < 1e-5:
+            self.report({'ERROR'}, '起点和终点不能重合')
+            return {'CANCELLED'}
+        count = int(st.manual_count)
+        if count < 2:
+            self.report({'ERROR'}, '骨骼数量至少为 2')
+            return {'CANCELLED'}
+        base = (st.batch_name or 'Physics').strip() or 'Physics'
+        used = set(arm.data.bones.keys())
+        names = []
+        for i in range(count):
+            candidate = f'{base}_{i + 1:02d}'
+            k = 2
+            while candidate in used:
+                candidate = f'{base}_{i + 1:02d}.{k:03d}'
+                k += 1
+            used.add(candidate)
+            names.append(candidate)
+        step = delta / count
+        try:
+            if context.mode != 'OBJECT':
+                bpy.ops.object.mode_set(mode='OBJECT')
+            view_layer = context.view_layer
+            for o in view_layer.objects:
+                try:
+                    o.select_set(False)
+                except Exception:
+                    pass
+            arm.hide_set(False)
+            arm.select_set(True)
+            view_layer.objects.active = arm
+            bpy.ops.object.mode_set(mode='EDIT')
+            ebs = arm.data.edit_bones
+            parent_eb = ebs.get(parent_bone.name)
+            if parent_eb is None:
+                bpy.ops.object.mode_set(mode='OBJECT')
+                self.report({'ERROR'}, '找不到父骨骼')
+                return {'CANCELLED'}
+            prev = None
+            for i, name in enumerate(names):
+                eb = ebs.new(name)
+                eb.head = start + step * i
+                eb.tail = start + step * (i + 1)
+                eb.use_deform = True
+                eb.parent = parent_eb if i == 0 else prev
+                eb.use_connect = False
+                prev = eb
+            bpy.ops.object.mode_set(mode='OBJECT')
+        except Exception as exc:
+            try:
+                bpy.ops.object.mode_set(mode='OBJECT')
+            except Exception:
+                pass
+            self.report({'ERROR'}, f'生成骨链失败: {exc}')
+            return {'CANCELLED'}
+        try:
+            for pb in arm.pose.bones:
+                if hasattr(pb, 'select'):
+                    pb.select = False
+                if hasattr(pb.bone, 'select'):
+                    pb.bone.select = False
+            for name in names:
+                pb = arm.pose.bones.get(name)
+                if pb is not None:
+                    if hasattr(pb, 'select'):
+                        pb.select = True
+                    if hasattr(pb.bone, 'select'):
+                        pb.bone.select = True
+            arm.data.bones.active = arm.data.bones.get(names[0])
+        except Exception:
+            pass
+        try:
+            if mesh_obj is not None:
+                context.view_layer.objects.active = mesh_obj
+                mesh_obj.select_set(True)
+        except Exception:
+            pass
+        st.last_report = (f'已生成 {count} 根等长相连骨链（父级 {parent_bone.name}）；'
+                          f'已自动选中新骨链，use_connect=False 可单独移动')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_physics_bind_weights_by_distance(bpy.types.Operator):
+    """把选中的顶点组权重按顶点到选中骨段的距离分配给最近的骨骼"""
+    bl_idname = "migoto.physics_bind_weights_by_distance"
+    bl_label = "按距离绑定权重 / Bind Weights by Distance"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        import numpy as np
+        mesh_obj = _physics_active_mesh(context)
+        if mesh_obj is None:
+            self.report({'ERROR'}, '请先选中带权重的网格')
+            return {'CANCELLED'}
+        arm = _armature_for_mesh(context, mesh_obj)
+        if arm is None:
+            self.report({'ERROR'}, '找不到网格绑定的骨架')
+            return {'CANCELLED'}
+        st = context.scene.migoto_physics_state
+        src_names = []
+        for it in st.items:
+            if it.selected and mesh_obj.vertex_groups.get(it.name) and it.name not in src_names:
+                src_names.append(it.name)
+        if not src_names:
+            self.report({'ERROR'}, '请先在物理面板点击选中至少一个权重组')
+            return {'CANCELLED'}
+        bone_names = _physics_selected_bone_names(arm)
+        if not bone_names:
+            self.report({'ERROR'}, '请先在 3D 视图选中要绑定的骨骼（可 Shift 多选）')
+            return {'CANCELLED'}
+
+        W = _physics_weight_matrix(mesh_obj, src_names)
+        totals = W.sum(axis=0)
+        vids = np.nonzero(totals > 1e-6)[0]
+        if len(vids) == 0:
+            self.report({'WARNING'}, '选中的顶点组没有有效权重')
+            return {'CANCELLED'}
+        points = _physics_points_for_mesh(mesh_obj, arm)
+        P = np.asarray(points, dtype=np.float64)[vids]
+        A = np.asarray([arm.data.bones[n].head_local[:] for n in bone_names], dtype=np.float64)
+        B = np.asarray([arm.data.bones[n].tail_local[:] for n in bone_names], dtype=np.float64)
+        dist2 = np.empty((len(vids), len(bone_names)), dtype=np.float64)
+        for k in range(len(bone_names)):
+            ab = B[k] - A[k]
+            denom = float(np.dot(ab, ab))
+            if denom < 1e-12:
+                seg = np.broadcast_to(A[k], P.shape)
+            else:
+                t = np.clip(((P - A[k]) @ ab) / denom, 0.0, 1.0)
+                seg = A[k] + t[:, None] * ab
+            dist2[:, k] = np.sum((P - seg) ** 2, axis=1)
+
+        if len(bone_names) == 1:
+            idx1 = np.zeros(len(vids), dtype=int)
+            idx2 = idx1.copy()
+            w1 = np.ones(len(vids), dtype=np.float64)
+        else:
+            indices = np.argsort(dist2, axis=1)[:, :2]
+            idx1 = indices[:, 0]
+            idx2 = indices[:, 1]
+            d1 = np.sqrt(np.maximum(dist2[np.arange(len(vids)), idx1], 0.0))
+            d2 = np.sqrt(np.maximum(dist2[np.arange(len(vids)), idx2], 0.0))
+            w1 = d2 / (d1 + d2 + 1e-12)
+            w1 = np.where(w1 < 0.02, 0.0, w1)
+            w1 = np.where(w1 > 0.98, 1.0, w1)
+
+        try:
+            bpy.ops.migoto.physics_clear_preview()
+        except Exception:
+            pass
+        for name in list(src_names) + list(bone_names):
+            vg = mesh_obj.vertex_groups.get(name)
+            if vg is not None:
+                mesh_obj.vertex_groups.remove(vg)
+        vgs = {name: mesh_obj.vertex_groups.new(name=name) for name in bone_names}
+        for j, vi in enumerate(vids):
+            total = float(totals[vi])
+            wa = float(w1[j])
+            if wa > 0.001:
+                vgs[bone_names[int(idx1[j])]].add([int(vi)], float(min(1.0, total * wa)), 'REPLACE')
+            if wa < 0.999 and len(bone_names) > 1:
+                vgs[bone_names[int(idx2[j])]].add(
+                    [int(vi)], float(min(1.0, total * (1.0 - wa))), 'REPLACE')
+        mesh_obj.vertex_groups.active_index = vgs[bone_names[0]].index
+        try:
+            bpy.ops.migoto.physics_scan_groups()
+        except Exception:
+            pass
+        st.last_report = (f'已按距离将 {len(src_names)} 个权重组绑定到 {len(bone_names)} 根骨骼'
+                          f'（{len(vids)} 个顶点；最近 2 骨按距离分配）')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
+    """为当前选中的骨骼按各自权重生成 MMD 刚体并按骨架父子关系生成关节"""
+    bl_idname = "migoto.physics_generate_rigid_for_selected"
+    bl_label = "为选中骨骼生成刚体 / Generate Rigid Bodies"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        import numpy as np
+        from mathutils import Vector, Matrix, Quaternion, Euler
+        mesh_obj = _physics_active_mesh(context)
+        if mesh_obj is None:
+            self.report({'ERROR'}, '请先选中带权重的网格')
+            return {'CANCELLED'}
+        arm = _armature_for_mesh(context, mesh_obj)
+        if arm is None:
+            self.report({'ERROR'}, '找不到网格绑定的骨架')
+            return {'CANCELLED'}
+        st = context.scene.migoto_physics_state
+        sel_names = _physics_selected_bone_names(arm)
+        if not sel_names:
+            self.report({'ERROR'}, '请先在 3D 视图选中要生成刚体的骨骼')
+            return {'CANCELLED'}
+        try:
+            rb_mod, model_mod = _physics_get_mmd_api()
+            FnRigidBody = rb_mod.FnRigidBody
+            FnModel = model_mod.FnModel
+            root_obj = FnModel.find_root_object(arm)
+            if root_obj is None:
+                raise RuntimeError('找不到 MMD 模型根对象，需 MMD Tools 导入的骨架')
+        except Exception as exc:
+            self.report({'ERROR'}, f'需要启用 MMD Tools：{exc}')
+            return {'CANCELLED'}
+
+        W = _physics_weight_matrix(mesh_obj, sel_names)
+        points = _physics_points_for_mesh(mesh_obj, arm)
+        descs = [d for d in _physics_analyze_groups(points, W, sel_names) if d is not None]
+        if not descs:
+            self.report({'WARNING'}, '选中的骨骼没有对应的有效权重顶点组')
+            return {'CANCELLED'}
+
+        all_body_by_bone = {}
+        for obj in bpy.data.objects:
+            if getattr(obj, 'mmd_type', '') != 'RIGID_BODY':
+                continue
+            try:
+                bname = obj.mmd_rigid.bone
+            except Exception:
+                bname = ''
+            if bname and bname not in all_body_by_bone:
+                all_body_by_bone[bname] = obj
+        existing_pairs = set()
+        for obj in bpy.data.objects:
+            if getattr(obj, 'mmd_type', '') != 'JOINT':
+                continue
+            try:
+                c = obj.rigid_body_constraint
+                if c is not None and c.object1 is not None and c.object2 is not None:
+                    existing_pairs.add((c.object1.name, c.object2.name))
+            except Exception:
+                pass
+
+        try:
+            rb_mod.setRigidBodyWorldEnabled(True)
+            rigid_group = FnModel.ensure_rigid_group_object(context, root_obj)
+            joint_group = FnModel.ensure_joint_group_object(context, root_obj)
+        except Exception as exc:
+            self.report({'ERROR'}, f'无法建立 MMD 刚体/关节组：{exc}')
+            return {'CANCELLED'}
+        rg_inv = rigid_group.matrix_world.inverted()
+        rg_q_inv = rigid_group.matrix_world.to_quaternion().inverted()
+        jg_inv = joint_group.matrix_world.inverted()
+        arm_mw = arm.matrix_world
+        arm_q = arm_mw.to_quaternion()
+        shape_int = {
+            'SPHERE': rb_mod.SHAPE_SPHERE,
+            'BOX': rb_mod.SHAPE_BOX,
+            'CAPSULE': rb_mod.SHAPE_CAPSULE,
+        }
+        collision_group = int(max(0, min(15, st.collision_group)))
+        no_collide_same_group = [False] * 16
+        no_collide_same_group[collision_group] = True
+
+        bodies = {}
+        desc_by_name = {}
+        created_bodies = 0
+        for d in descs:
+            name = d['group']
+            desc_by_name[name] = d
+            if name in all_body_by_bone:
+                bodies[name] = all_body_by_bone[name]
+                continue
+            shape = _physics_shape_for(d, st.batch_name, st.shape)
+            ext = d['extents']
+            if shape == 'CAPSULE':
+                radius = float(np.clip((ext[1] + ext[2]) * 0.25, 0.008, 0.25))
+                height = max(0.01, float(ext[0]) - 2.0 * radius)
+                size = Vector((radius, height, 0.0))
+                q_arm = Vector(d['axes'][:, 0]).to_track_quat('Z', 'Y')
+            elif shape == 'BOX':
+                size = Vector((
+                    max(float(ext[0]) * 0.5, 0.005),
+                    max(float(ext[1]) * 0.5, 0.005),
+                    max(float(ext[2]) * 0.5, 0.005),
+                ))
+                q_arm = Matrix(np.asarray(d['axes']).tolist()).to_quaternion()
+            else:
+                radius = max(float(ext[0]) * 0.5, 0.008)
+                size = Vector((radius, 0.0, 0.0))
+                q_arm = Quaternion((1.0, 0.0, 0.0, 0.0))
+                shape = 'SPHERE'
+            q_world = arm_q @ q_arm
+            eul = (rg_q_inv @ q_world).to_euler('YXZ')
+            loc = rg_inv @ (arm_mw @ Vector(d['centroid']))
+            mass = float(np.clip(0.1 + float(np.prod(ext)) * 8.0, 0.05, 3.0))
+            body = FnRigidBody.new_rigid_body_object(context, rigid_group)
+            FnRigidBody.setup_rigid_body_object(
+                obj=body,
+                shape_type=shape_int[shape],
+                location=loc,
+                rotation=eul,
+                size=size,
+                dynamics_type=2,
+                collision_group_number=collision_group,
+                collision_group_mask=no_collide_same_group,
+                name=name + '_Rigid',
+                name_e=name + '_Rigid',
+                bone=name,
+                friction=0.0,
+                mass=mass,
+                angular_damping=1.0,
+                linear_damping=1.0,
+                bounce=0.0,
+            )
+            try:
+                body.hide_set(True)
+            except Exception:
+                pass
+            bodies[name] = body
+            all_body_by_bone[name] = body
+            created_bodies += 1
+
+        try:
+            display_size = float(FnModel.get_empty_display_size(root_obj))
+        except Exception:
+            display_size = 0.1
+        if not (display_size and np.isfinite(display_size)):
+            display_size = 0.1
+        stiff = float(st.stiffness)
+        anchors = {}
+        created_anchors = 0
+        created_joints = 0
+
+        def _anchor_for(parent_name, child_name):
+            nonlocal created_anchors
+            if parent_name in all_body_by_bone:
+                return all_body_by_bone[parent_name]
+            if parent_name in anchors:
+                return anchors[parent_name]
+            child_body = bodies.get(child_name)
+            child_bone = arm.data.bones.get(child_name)
+            if child_body is None or child_bone is None:
+                return None
+            try:
+                a_shape = child_body.mmd_rigid.shape
+                a_size = Vector(child_body.mmd_rigid.size)
+                a_rot = child_body.rotation_euler.copy()
+            except Exception:
+                return None
+            a_loc = rg_inv @ (arm_mw @ child_bone.head_local)
+            anchor = FnRigidBody.new_rigid_body_object(context, rigid_group)
+            FnRigidBody.setup_rigid_body_object(
+                obj=anchor,
+                shape_type=shape_int.get(a_shape, rb_mod.SHAPE_SPHERE),
+                location=a_loc,
+                rotation=a_rot,
+                size=a_size,
+                dynamics_type=0,
+                collision_group_number=collision_group,
+                collision_group_mask=[True] * 16,
+                name=parent_name + '_PhysAnchor_Rigid',
+                name_e=parent_name + '_PhysAnchor_Rigid',
+                bone=parent_name,
+                friction=0.5,
+                mass=1.0,
+                angular_damping=0.5,
+                linear_damping=0.5,
+                bounce=0.0,
+            )
+            try:
+                anchor.hide_set(True)
+            except Exception:
+                pass
+            anchors[parent_name] = anchor
+            all_body_by_bone[parent_name] = anchor
+            created_anchors += 1
+            return anchor
+
+        def _add_joint(jname, body_a, body_b, loc_arm, shape):
+            nonlocal created_joints
+            pair = (body_a.name, body_b.name)
+            if pair in existing_pairs:
+                return
+            joint = FnRigidBody.new_joint_object(context, joint_group, display_size)
+            base_lim = 0.17 if shape == 'BOX' else 0.26
+            lim = max(0.02, base_lim * (1.0 - 0.55 * stiff))
+            spring = 50.0 * stiff
+            jloc = jg_inv @ (arm_mw @ Vector(loc_arm))
+            FnRigidBody.setup_joint_object(
+                joint,
+                location=jloc,
+                rotation=Euler((0.0, 0.0, 0.0)),
+                rigid_a=body_a,
+                rigid_b=body_b,
+                maximum_location=Vector((0.0, 0.0, 0.0)),
+                minimum_location=Vector((0.0, 0.0, 0.0)),
+                maximum_rotation=Euler((lim, 0.0, lim)),
+                minimum_rotation=Euler((-lim, 0.0, -lim)),
+                spring_angular=Vector((spring, 0.0, spring)),
+                spring_linear=Vector((0.0, 0.0, 0.0)),
+                name=jname,
+                name_e=jname,
+            )
+            try:
+                joint.hide_set(True)
+            except Exception:
+                pass
+            existing_pairs.add(pair)
+            created_joints += 1
+
+        for name, d in desc_by_name.items():
+            b = arm.data.bones.get(name)
+            if b is None or b.parent is None:
+                continue
+            pname = b.parent.name
+            pbody = bodies.get(pname)
+            if pbody is None:
+                pbody = _anchor_for(pname, name)
+            if pbody is None:
+                continue
+            shape = _physics_shape_for(d, st.batch_name, st.shape)
+            _add_joint(f'{st.batch_name}_J_{name}', pbody, bodies[name], b.head_local, shape)
+
+        st.last_report = (f'已为选中骨骼生成：新刚体 {created_bodies}，锚点 {created_anchors}，'
+                          f'关节 {created_joints}（已存在的跳过）')
+        return {'FINISHED'}
+
+
 class MIGOTO_OT_physics_scan_groups(bpy.types.Operator):
     """读取当前网格的顶点组，供物理生成面板多选"""
     bl_idname = "migoto.physics_scan_groups"
@@ -9291,6 +9848,9 @@ class MIGOTO_PT_physics(bpy.types.Panel):
             return
         layout.label(text=f'网格 / Mesh: {mesh_obj.name}', icon='MESH_DATA')
         layout.label(text=f'顶点组 / Vertex Groups: {len(mesh_obj.vertex_groups)}', icon='GROUP_VERTEX')
+        n_sel = sum(1 for it in st.items if it.selected)
+        arm = _armature_for_mesh(context, mesh_obj)
+        selected_bones = _physics_selected_bone_names(arm) if arm else []
         row = layout.row(align=True)
         row.operator('migoto.physics_scan_groups', text='读取当前网格顶点组 / Scan', icon='FILE_REFRESH')
 
@@ -9301,7 +9861,6 @@ class MIGOTO_PT_physics(bpy.types.Panel):
                 rows=min(max(len(st.items), 4), 10),
                 maxrows=10,
             )
-            n_sel = sum(1 for it in st.items if it.selected)
             layout.label(text=f'已选 / Selected: {n_sel} / {len(st.items)}', icon='INFO')
             layout.label(text='点击顶点组项即自动叠加显示；再次点击取消', icon='INFO')
             row = layout.row(align=True)
@@ -9315,6 +9874,46 @@ class MIGOTO_PT_physics(bpy.types.Panel):
             layout.label(text='点击选中两个或更多顶点组 → 合并，权重相加', icon='INFO')
         else:
             layout.label(text='先点「读取当前网格顶点组 / Scan」', icon='INFO')
+
+        mbox = layout.box()
+        mbox.label(text='① 手动生成骨链 / Manual Bone Chain', icon='ARMATURE_DATA')
+        if arm is not None:
+            pname = _physics_active_bone_name(arm)
+            if pname:
+                mbox.label(text=f'父骨骼 / Parent: {pname}', icon='BONE_DATA')
+            else:
+                mbox.label(text='先在骨架中选中一个现有父骨骼', icon='INFO')
+        else:
+            mbox.label(text='未找到骨架：请先选中 MMD 骨架网格', icon='INFO')
+        row = mbox.row(align=True)
+        op = row.operator('migoto.physics_pick_point', text='🎯 拾取起点 / Pick Start')
+        op.target = 'start'
+        op = row.operator('migoto.physics_pick_point', text='🎯 拾取终点 / Pick End')
+        op.target = 'end'
+        mbox.prop(st, 'manual_start', text='起点 / Start')
+        mbox.prop(st, 'manual_end', text='终点 / End')
+        mbox.prop(st, 'manual_count', text='骨骼数量 / Count')
+        row = mbox.row()
+        row.scale_y = 1.2
+        row.operator('migoto.physics_make_manual_chain',
+                     text='生成相连等长骨链 / Create Chain', icon='ARMATURE_DATA')
+        mbox.label(text='首骨以活动骨骼为父级；骨间不 Connected，可单独移动', icon='INFO')
+
+        wbox = layout.box()
+        wbox.label(text='② 绑定权重并生成刚体 / Bind Weights & Rigid', icon='LINKED')
+        wbox.label(text=f'已选骨骼 / Selected Bones: {len(selected_bones)}', icon='BONE_DATA')
+        wbox.label(text=f'已选顶点组 / Selected Vertex Groups: {n_sel}', icon='GROUP_VERTEX')
+        row = wbox.row()
+        row.scale_y = 1.2
+        row.enabled = len(selected_bones) > 0 and n_sel > 0
+        row.operator('migoto.physics_bind_weights_by_distance',
+                     text='按距离绑定权重 / Bind by Distance', icon='MOD_VERTEX_WEIGHT')
+        row = wbox.row()
+        row.scale_y = 1.2
+        row.enabled = len(selected_bones) > 0
+        row.operator('migoto.physics_generate_rigid_for_selected',
+                     text='为选中骨骼生成刚体 / Generate Rigid', icon='PHYSICS')
+        wbox.label(text='先在 3D 视图选中骨链（Shift 多选），并点击选中权重组', icon='INFO')
 
         box = layout.box()
         box.label(text='生成设置 / Generate Settings', icon='SETTINGS')
@@ -9400,6 +9999,10 @@ classes = (
     MIGOTO_OT_auto_mask_helper_bones,
     MIGOTO_OT_delete_bone,
     MIGOTO_OT_delete_all_non_mmd,
+    MIGOTO_OT_physics_pick_point,
+    MIGOTO_OT_physics_make_manual_chain,
+    MIGOTO_OT_physics_bind_weights_by_distance,
+    MIGOTO_OT_physics_generate_rigid_for_selected,
     MIGOTO_OT_physics_scan_groups,
     MIGOTO_OT_physics_toggle_weight,
     MIGOTO_OT_physics_preview_weights,
