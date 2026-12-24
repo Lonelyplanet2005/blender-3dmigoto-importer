@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.29.1
+3Dmigoto/XXMI Model Importer for Blender v3.29.2
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 29, 1),
+    "version": (3, 29, 2),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -5283,9 +5283,15 @@ class MIGOTO_PG_physics_state(bpy.types.PropertyGroup):
     bounce: bpy.props.FloatProperty(
         name="弹力 / Bounce", default=0.0, min=0.0, max=1.0)
     linear_damping: bpy.props.FloatProperty(
-        name="线性阻尼 / Linear Damping", default=1.0, min=0.0, max=10.0)
+        name="线性阻尼 / Linear Damping", default=0.04, min=0.0, max=1.0,
+        description="MMD Tools 默认 0.04；越接近 1 下落越慢")
     angular_damping: bpy.props.FloatProperty(
-        name="角阻尼 / Angular Damping", default=1.0, min=0.0, max=10.0)
+        name="角阻尼 / Angular Damping", default=0.1, min=0.0, max=1.0,
+        description="MMD Tools 默认 0.1")
+    gravity_z: bpy.props.FloatProperty(
+        name="重力 Z / Gravity Z", default=-9.81, min=-100.0, max=100.0,
+        description="全局重力 Z；MMD 默认 -9.81。质量不会改变自由落体加速度")
+    defaults_migrated: bpy.props.BoolProperty(default=False, options={'HIDDEN'})
     last_report: bpy.props.StringProperty(name="上次结果", default='')
     preview_mesh: bpy.props.StringProperty(name="预览网格", default='')
     manual_start: bpy.props.FloatVectorProperty(
@@ -7415,6 +7421,16 @@ def _physics_active_bone_name(arm):
     return names[0] if names else ''
 
 
+def _physics_migrate_old_defaults(st):
+    """One-time migration from the old maximum-damping defaults (1.0/1.0)."""
+    if getattr(st, 'defaults_migrated', False):
+        return
+    if abs(float(st.linear_damping) - 1.0) < 1e-4 and abs(float(st.angular_damping) - 1.0) < 1e-4:
+        st.linear_damping = 0.04
+        st.angular_damping = 0.1
+    st.defaults_migrated = True
+
+
 class MIGOTO_OT_physics_pick_point(bpy.types.Operator):
     """在 3D 视图左键拾取起点或终点（也可以直接在面板里输入坐标）"""
     bl_idname = "migoto.physics_pick_point"
@@ -7785,6 +7801,8 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             'BOX': rb_mod.SHAPE_BOX,
             'CAPSULE': rb_mod.SHAPE_CAPSULE,
         }
+        _physics_migrate_old_defaults(st)
+        context.scene.gravity = (0.0, 0.0, float(st.gravity_z))
         collision_group = int(max(0, min(15, st.collision_group)))
         no_collide_same_group = [bool(v) for v in st.collision_ignore_mask]
         no_collide_same_group[collision_group] = True
@@ -8003,6 +8021,29 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
         st.last_report = (f'已为选中骨骼应用设置：新刚体 {created_bodies}，更新刚体 {updated_bodies}，'
                           f'新锚点 {created_anchors}，更新锚点 {updated_anchors}，'
                           f'新关节 {created_joints}，更新关节 {updated_joints}')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_physics_reset_defaults(bpy.types.Operator):
+    """恢复推荐的 MMD 物理参数（与 MMD Tools 阻尼默认一致）"""
+    bl_idname = "migoto.physics_reset_defaults"
+    bl_label = "恢复推荐默认 / Reset Defaults"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        st = context.scene.migoto_physics_state
+        st.mass = 1.0
+        st.friction = 0.0
+        st.bounce = 0.0
+        st.linear_damping = 0.04
+        st.angular_damping = 0.1
+        st.gravity_z = -9.81
+        st.stiffness = 0.5
+        st.collision_group = 5
+        for i in range(16):
+            st.collision_ignore_mask[i] = False
+        st.defaults_migrated = True
+        self.report({'INFO'}, '已恢复推荐物理默认：线性阻尼 0.04，角阻尼 0.1，重力 -9.81')
         return {'FINISHED'}
 
 
@@ -8341,6 +8382,8 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
         }
 
         bodies = {}
+        _physics_migrate_old_defaults(st)
+        context.scene.gravity = (0.0, 0.0, float(st.gravity_z))
         collision_group = int(max(0, min(15, st.collision_group)))
         no_collide_same_group = [bool(v) for v in st.collision_ignore_mask]
         no_collide_same_group[collision_group] = True
@@ -10043,6 +10086,12 @@ class MIGOTO_PT_physics(bpy.types.Panel):
         box.prop(st, 'bounce', text='弹力 / Bounce')
         box.prop(st, 'linear_damping', text='线性阻尼 / Linear Damping')
         box.prop(st, 'angular_damping', text='角阻尼 / Angular Damping')
+        box.prop(st, 'gravity_z', text='全局重力 Z / Gravity Z')
+        box.label(text='质量不会改变自由落体速度；下落快慢看重力与阻尼', icon='INFO')
+        if st.linear_damping > 0.5 or st.angular_damping > 0.5:
+            box.label(text='⚠ 当前阻尼很高，会明显变慢；可点“恢复推荐默认”', icon='ERROR')
+        box.operator('migoto.physics_reset_defaults',
+                     text='恢复推荐默认 / Reset Defaults', icon='LOOP_BACK')
         row = box.row()
         row.scale_y = 1.4
         row.operator('migoto.physics_generate',
@@ -10125,6 +10174,7 @@ classes = (
     MIGOTO_OT_physics_make_manual_chain,
     MIGOTO_OT_physics_bind_weights_by_distance,
     MIGOTO_OT_physics_generate_rigid_for_selected,
+    MIGOTO_OT_physics_reset_defaults,
     MIGOTO_OT_physics_scan_groups,
     MIGOTO_OT_physics_toggle_weight,
     MIGOTO_OT_physics_preview_weights,

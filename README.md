@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.29.1-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.29.2-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -160,7 +160,8 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 - **柔软度** 默认 0.5；调到 0 更松散，调到 1 更硬、回弹更强。
 - **碰撞组** 默认 5（头发常用 5、裙摆常用 7），是刚体所属组；**额外屏蔽碰撞组** 是 16 位多选掩码，本批所属组始终自动屏蔽，再勾选的组也不会与本批碰撞。
-- **质量 / 摩擦 / 弹力 / 线性阻尼 / 角阻尼** 对自动和手动生成的刚体都生效；默认质量 1.0、摩擦/弹力 0、阻尼 1.0。
+- **质量 / 摩擦 / 弹力 / 线性阻尼 / 角阻尼** 对自动和手动生成的刚体都生效；默认质量 1.0、摩擦/弹力 0、线性阻尼 **0.04**、角阻尼 **0.1**（与 MMD Tools 新增刚体的默认阻尼一致）。
+- **质量不改变自由落体速度**：MMD Tools 对 mass 的说明是 “irrespective of gravity”；下落快慢由 **全局重力 Z**（默认 -9.81）和阻尼决定。阻尼越高越慢，过大时面板会提示，可点「恢复推荐默认」。
 - 自动生成是合理默认值的初版；不同衣服形状差异很大，生成后可在 MMD Tools 刚体/关节面板继续调整大小、质量、角度限位和弹簧，或移动物理骨微调。
 
 ### 手动骨链 + 距离绑定权重（更可控）
@@ -204,6 +205,12 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.29.2 — 修复阻尼默认过大导致缓慢飘落
+- 线性阻尼默认从 1.0 改为 0.04，角阻尼从 1.0 改为 0.1，范围与 MMD Tools 一致（0–1）；原默认是最大阻尼，所以刚体会缓慢飘落
+- 新增「全局重力 Z」设置（默认 -9.81）；质量不影响自由落体速度，只能决定碰撞/受力表现，下落快慢看重力与阻尼
+- 高阻尼时面板显示警告；新增「恢复推荐默认」按钮，一键恢复 MMD Tools 推荐的阻尼、质量、重力等设置
+- 首次生成会自动把旧版本保存的 1.0/1.0 默认阻尼迁移为 MMD Tools 的 0.04/0.1；之后手动改回不会再次覆盖
 
 ### v3.29.1 — 生成设置现在会应用到已有刚体和关节
 - 修复修改生成设置后再次点击「为选中骨骼生成刚体」没效果：以前遇到已有刚体/关节会直接跳过
