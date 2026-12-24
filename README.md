@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.29.3-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.30.0-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -112,7 +112,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 #### 方式一：自动匹配
 
 1. 先选中骨架，再按住 `Shift` 选中网格（让**网格成为活动对象**）。
-2. 在「顶点组」面板顶点组列表上方点 **🤖 自动匹配 / Auto Match**。
+2. 展开「顶点组 / Vertex Groups」下方的「权重绑定工具 / Weight Binding Tools」子面板，点 **🤖 自动匹配 / Auto Match**。
 3. 插件会按位置把未屏蔽的骨骼匹配到最近的顶点组，并把顶点组改名为骨骼名；绑定成功后会自动添加 Armature 修改器和父级关联。
 4. 如果自动匹配效果不佳，不需要先 `Ctrl+Z` 撤销，可以直接继续使用下面的手动绑定调整顶点组。
 
@@ -134,14 +134,14 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 ## 自动生成 MMD 物理骨骼与刚体
 
-原 MMD 的头发/裙摆刚体通常按原模型形状制作，换成 MOD 的服饰或头发后位置、大小可能完全不匹配。可以用「骨骼管理 / Bone Manager」面板里的「物理骨骼 / Physics Rigging」区，按 MOD 自己的权重自动生成一套物理链。
+原 MMD 的头发/裙摆刚体通常按原模型形状制作，换成 MOD 的服饰或头发后位置、大小可能完全不匹配。可以展开「骨骼管理 / Bone Manager」里的「物理骨骼 / Physics Rigging」子面板，按 MOD 自己的权重自动生成一套物理链。
 
 ### 使用步骤
 
 1. 先完成 MMD 骨架绑定，或至少保证网格由 **MMD Tools 导入的 Armature** 驱动（骨架需要有 MMD 根对象）。选中要处理、带权重的网格。
 2. 3D 视图侧栏 →「**顶点组 / Vertex Groups**」→ **读取当前网格顶点组 / Scan**。
 3. 在列表里点击要作为一个物理批次的顶点组（支持多选），例如头发或裙摆各段的权重组。点一个就叠加显示这一个的权重，点两个就叠加显示两个的总权重；再次点击取消该组。列表项会自动写入临时顶点组并进入权重绘制，可在 3D 视图查看，**不需要额外的预览按钮**；也可点 **清除预览 / Clear** 删除临时组。预览不会改动原权重。列表行的图标还可绑定到当前骨骼、重命名或删除该组。
-4. 3D 视图侧栏 →「**骨骼管理 / Bone Manager**」底部「物理骨骼 / Physics Rigging」区：填 **这批骨骼名称 / Name**，选择形状、柔软度、碰撞组与屏蔽组、质量、摩擦、弹力、阻尼，点 **生成物理骨骼 + 刚体 / Generate**。
+4. 3D 视图侧栏 →「**骨骼管理 / Bone Manager**」→ 展开「物理骨骼 / Physics Rigging」子面板：填 **这批骨骼名称 / Name**，选择形状、柔软度、碰撞组与屏蔽组、质量、摩擦、弹力、阻尼，点 **生成物理骨骼 + 刚体 / Generate**。
 
 ### 自动生成的内容
 
@@ -170,7 +170,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 如果自动生成不符合你的结构，可以手动建立物理骨链：
 
 1. 选中带权重的网格（及 MMD 骨架），在 3D 视图里选一根**现有骨骼**作为父骨骼。
-2. 「骨骼管理 / Bone Manager」底部的「物理骨骼 / Physics Rigging」区 →「① 手动生成骨链」：
+2. 展开「骨骼管理 / Bone Manager」下的「物理骨骼 / Physics Rigging」子面板 →「① 手动生成骨链」：
    - 点「🎯 拾取起点」后在 3D 视图左键点一下；同样拾取终点（射线命中模型表面时取表面点，没命中时取过 3D 光标且面向视角的平面）。也可以直接在面板里输入坐标。
    - 设置「骨骼数量」→ 起点到终点之间按 N 等分生成 N 根等长骨。
    - 点「生成相连等长骨链」：首骨以当前活动骨骼为父级，后面的骨依次父子；每根骨 head 等于上一根 tail，但 **use_connect=False**，所以看起来相连，仍能在 Pose 模式里单独移动/旋转，不会两端锁死。新骨链会自动选中。
@@ -206,6 +206,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.30.0 — 界面折叠整理
+- 物理骨骼界面改为骨骼管理下的默认折叠子面板「物理骨骼 / Physics Rigging」；骨骼管理主面板不再直接展开一长串物理设置
+- 权重绑定工具（手动绑定、自动匹配、当前骨骼/候选等）移到顶点组面板下的默认折叠子面板「权重绑定工具 / Weight Binding Tools」
+- 主顶点组面板保留常用操作：统一顶点组列表、Scan、点击叠加、合并、按距离绑定、删除全部
 
 ### v3.29.3 — 碰撞屏蔽组改为编号开关并明确所属组
 - 碰撞屏蔽组改为两排 0–15 的编号按钮，可直接多选要屏蔽的组（之前布尔数组在界面上没有可辨认的编号）

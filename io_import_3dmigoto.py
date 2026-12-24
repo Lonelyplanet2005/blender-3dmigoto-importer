@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.29.3
+3Dmigoto/XXMI Model Importer for Blender v3.30.0
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 29, 3),
+    "version": (3, 30, 0),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -9861,11 +9861,6 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
         else:
             box.label(text='无 / None', icon='INFO')
 
-        layout.separator()
-        layout.label(text='物理骨骼 / Physics Rigging', icon='PHYSICS')
-        MIGOTO_PT_physics.draw_physics(layout, context)
-
-
 class MIGOTO_PT_vertex_groups(bpy.types.Panel):
     """顶点组权重面板"""
     bl_label = "顶点组 / Vertex Groups"
@@ -9876,20 +9871,21 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
     bl_options = {'DEFAULT_CLOSED'}
     bl_order = 5
 
-    def draw(self, context):
-        layout = self.layout
+    @staticmethod
+    def draw_binding_tools(layout, context):
+        """骨骼/顶点组绑定工具（子面板，默认折叠）"""
         obj = context.active_object
         arm = _active_armature(context)
-        # When the armature is the active object (typical when picking a bone)
-        # still show the vertex groups of the selected mesh.
         mesh_obj = obj if (obj and obj.type == 'MESH') else next(
             (o for o in context.selected_objects if o.type == 'MESH'), None)
         if mesh_obj is None and arm is not None:
             linked = _meshes_for_binding(context, arm)
             if linked:
                 mesh_obj = linked[0]
+        if not mesh_obj:
+            layout.label(text='请选中网格对象或骨架', icon='QUESTION')
+            return
 
-        # Bone binding tools - always visible
         row = layout.row(align=True)
         row.scale_y = 1.3
         row.operator('migoto.bind_bone_to_group', text='✏️ 手动绑定 / Manual Bind', icon='GREASEPENCIL')
@@ -9897,25 +9893,6 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         row.scale_y = 1.2
         row.operator('migoto.auto_bind_by_position', text='🤖 自动匹配 / Auto Match', icon='MOD_VERTEX_WEIGHT')
         layout.separator()
-
-        # Show exit button if in weight paint mode
-        if context.mode == 'PAINT_WEIGHT':
-            row = layout.row()
-            row.scale_y = 1.5
-            row.operator('migoto.exit_weight_paint', text='退出权重绘制 / Exit Weight Paint', icon='X')
-            layout.separator()
-
-        # Show vertex group list only for mesh objects
-        if not mesh_obj:
-            if obj and obj.type == 'ARMATURE':
-                layout.label(text='骨架已选中,可用上方按钮操作', icon='ARMATURE_DATA')
-            else:
-                layout.label(text='请选中网格对象或骨架', icon='QUESTION')
-            return
-
-        if not mesh_obj.vertex_groups:
-            layout.label(text='无顶点组 / No vertex groups')
-            return
 
         bone = arm.data.bones.active if arm else None
         # Weight Paint quick bind: active vertex group ↔ active bone
@@ -9971,6 +9948,38 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             box.label(text='先在骨架里点选一根骨骼，再点顶点组右侧 🔗', icon='INFO')
             box.label(text='Pick a bone, then press 🔗 next to a vertex group', icon='BLANK1')
 
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        arm = _active_armature(context)
+        # When the armature is the active object (typical when picking a bone)
+        # still show the vertex groups of the selected mesh.
+        mesh_obj = obj if (obj and obj.type == 'MESH') else next(
+            (o for o in context.selected_objects if o.type == 'MESH'), None)
+        if mesh_obj is None and arm is not None:
+            linked = _meshes_for_binding(context, arm)
+            if linked:
+                mesh_obj = linked[0]
+
+        # Show exit button if in weight paint mode
+        if context.mode == 'PAINT_WEIGHT':
+            row = layout.row()
+            row.scale_y = 1.5
+            row.operator('migoto.exit_weight_paint', text='退出权重绘制 / Exit Weight Paint', icon='X')
+            layout.separator()
+
+        # Show vertex group list only for mesh objects
+        if not mesh_obj:
+            if obj and obj.type == 'ARMATURE':
+                layout.label(text='骨架已选中：展开下方「权重绑定工具」或选中网格', icon='ARMATURE_DATA')
+            else:
+                layout.label(text='请选中网格对象或骨架', icon='QUESTION')
+            return
+
+        if not mesh_obj.vertex_groups:
+            layout.label(text='无顶点组 / No vertex groups')
+            return
+
         # Unified vertex group list: scan, click-to-preview, merge, distance bind.
         st = context.scene.migoto_physics_state
         row = layout.row(align=True)
@@ -10010,10 +10019,26 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         row.operator('object.vertex_group_remove_all', text='删除全部 / Remove All', icon='TRASH')
 
 
+class MIGOTO_PT_vertex_groups_bind(bpy.types.Panel):
+    """顶点组面板下的折叠绑定工具"""
+    bl_label = "权重绑定工具 / Weight Binding Tools"
+    bl_idname = "MIGOTO_PT_vertex_groups_bind"
+    bl_parent_id = "MIGOTO_PT_vertex_groups"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = '3Dmigoto'
+    bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 1
+
+    def draw(self, context):
+        MIGOTO_PT_vertex_groups.draw_binding_tools(self.layout, context)
+
+
 class MIGOTO_PT_physics(bpy.types.Panel):
     """自动生成 MMD 头发/裙摆等物理骨骼与刚体"""
     bl_label = "物理骨骼 / Physics Rigging"
     bl_idname = "MIGOTO_PT_physics"
+    bl_parent_id = "MIGOTO_PT_bone_manager"
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = '3Dmigoto'
@@ -10185,8 +10210,10 @@ classes = (
     MIGOTO_OT_physics_clear_preview,
     MIGOTO_OT_physics_generate,
     MIGOTO_PT_bone_manager,
+    MIGOTO_PT_physics,
     MIGOTO_PT_game_toggles,
     MIGOTO_PT_vertex_groups,
+    MIGOTO_PT_vertex_groups_bind,
     IMPORT_OT_3dmigoto,
 )
 
