@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.27.4
+3Dmigoto/XXMI Model Importer for Blender v3.27.5
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 27, 4),
+    "version": (3, 27, 5),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -5197,11 +5197,6 @@ class MIGOTO_PG_group_candidate(bpy.types.PropertyGroup):
     vertices: bpy.props.IntProperty(name="Weighted Vertices", default=0)
 
 
-class MIGOTO_PG_group_merge_item(bpy.types.PropertyGroup):
-    """待合并的顶点组（勾选项）"""
-    name: bpy.props.StringProperty(name="顶点组 / Group")
-
-
 _keep_popup_busy = False
 _extract_dialog_op = None
 
@@ -6517,32 +6512,13 @@ class MIGOTO_OT_rename_vertex_group(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class MIGOTO_OT_toggle_merge_group(bpy.types.Operator):
-    """勾选/取消一个要合并的顶点组"""
-    bl_idname = "migoto.toggle_merge_group"
-    bl_label = "Toggle Merge Group"
-    bl_options = {'REGISTER', 'UNDO'}
-
-    group_name: bpy.props.StringProperty()
-
-    def execute(self, context):
-        scene = context.scene
-        items = scene.migoto_group_merge_items
-        for i, it in enumerate(items):
-            if it.name == self.group_name:
-                items.remove(i)
-                return {'FINISHED'}
-        items.add().name = self.group_name
-        return {'FINISHED'}
-
-
 def _merge_selected_group_names(context):
     mesh_obj = _physics_active_mesh(context)
     if mesh_obj is None:
         return None, []
     names = []
-    for it in context.scene.migoto_group_merge_items:
-        if mesh_obj.vertex_groups.get(it.name) and it.name not in names:
+    for it in context.scene.migoto_physics_state.items:
+        if it.selected and mesh_obj.vertex_groups.get(it.name) and it.name not in names:
             names.append(it.name)
     return mesh_obj, names
 
@@ -6610,10 +6586,14 @@ class MIGOTO_OT_merge_selected_groups(bpy.types.Operator):
                 vg.add([vi], float(min(1.0, val)), 'REPLACE')
         mesh_obj.vertex_groups.active_index = vg.index
 
-        items = context.scene.migoto_group_merge_items
-        for i in range(len(items) - 1, -1, -1):
-            if items[i].name in names:
-                items.remove(i)
+        try:
+            bpy.ops.migoto.physics_clear_preview()
+            bpy.ops.migoto.physics_scan_groups()
+            st = context.scene.migoto_physics_state
+            if any(it.selected for it in st.items):
+                bpy.ops.migoto.physics_preview_weights()
+        except Exception:
+            pass
         if capped:
             self.report({'INFO'}, f'已合并 {len(names)} 个顶点组 → {new_name}；{capped} 个顶点权重和超过 1，已截断为 1')
         else:
@@ -9268,12 +9248,8 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             box.label(text='Pick a bone, then press 🔗 next to a vertex group', icon='BLANK1')
 
         # List vertex groups
-        merge_selected = {it.name for it in context.scene.migoto_group_merge_items}
         for vg in mesh_obj.vertex_groups:
             row = layout.row(align=True)
-            op = row.operator('migoto.toggle_merge_group', text='',
-                              icon='CHECKBOX_HLT' if vg.name in merge_selected else 'CHECKBOX_DEHLT')
-            op.group_name = vg.name
             # Highlight active group
             is_active = (mesh_obj.vertex_groups.active_index == vg.index)
             icon = 'RADIOBUT_ON' if is_active else 'GROUP_VERTEX'
@@ -9289,16 +9265,6 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             op.old_name = vg.name
             # Delete button
             op = row.operator('object.vertex_group_remove', text='', icon='X')
-
-        # Merge selected vertex groups
-        valid_merge = sum(1 for it in context.scene.migoto_group_merge_items
-                          if mesh_obj.vertex_groups.get(it.name))
-        row = layout.row(align=True)
-        row.scale_y = 1.2
-        row.enabled = valid_merge >= 2
-        row.operator('migoto.merge_selected_groups',
-                     text=f'合并所选顶点组 / Merge Selected ({valid_merge})', icon='LINKED')
-        layout.label(text='勾选两个或更多顶点组 → 合并，权重相加', icon='INFO')
 
         # Bulk operations
         layout.separator()
@@ -9341,6 +9307,12 @@ class MIGOTO_PT_physics(bpy.types.Panel):
             row = layout.row(align=True)
             row.operator('migoto.physics_clear_preview',
                          text='清除预览 / Clear', icon='X')
+            row = layout.row(align=True)
+            row.scale_y = 1.2
+            row.enabled = n_sel >= 2
+            row.operator('migoto.merge_selected_groups',
+                         text=f'合并所选顶点组 / Merge Selected ({n_sel})', icon='LINKED')
+            layout.label(text='点击选中两个或更多顶点组 → 合并，权重相加', icon='INFO')
         else:
             layout.label(text='先点「读取当前网格顶点组 / Scan」', icon='INFO')
 
@@ -9371,7 +9343,6 @@ classes = (
     MIGOTO_PG_mesh_groups,
     MIGOTO_PG_bone_item,
     MIGOTO_PG_group_candidate,
-    MIGOTO_PG_group_merge_item,
     MIGOTO_PG_keep_mesh_item,
     MIGOTO_PG_physics_weight_item,
     MIGOTO_PG_physics_state,
@@ -9410,7 +9381,6 @@ classes = (
     MIGOTO_OT_reset_game_toggles,
     MIGOTO_OT_load_game_toggles,
     MIGOTO_OT_rename_vertex_group,
-    MIGOTO_OT_toggle_merge_group,
     MIGOTO_OT_merge_selected_groups,
     MIGOTO_OT_show_vertex_weight,
     MIGOTO_OT_prepare_pose_selection,
@@ -9459,7 +9429,6 @@ def register():
     bpy.types.Scene.migoto_other_bone_index = bpy.props.IntProperty(
         default=0, update=_on_other_bone_index_update)
     bpy.types.Scene.migoto_group_candidates = bpy.props.CollectionProperty(type=MIGOTO_PG_group_candidate)
-    bpy.types.Scene.migoto_group_merge_items = bpy.props.CollectionProperty(type=MIGOTO_PG_group_merge_item)
     bpy.types.Scene.migoto_candidate_bone = bpy.props.StringProperty(default='')
     bpy.types.Scene.migoto_candidate_armature = bpy.props.StringProperty(default='')
     bpy.types.Scene.migoto_physics_state = bpy.props.PointerProperty(type=MIGOTO_PG_physics_state)
@@ -9489,7 +9458,6 @@ def unregister():
     del bpy.types.Scene.migoto_other_bones
     del bpy.types.Scene.migoto_other_bone_index
     del bpy.types.Scene.migoto_group_candidates
-    del bpy.types.Scene.migoto_group_merge_items
     del bpy.types.Scene.migoto_candidate_bone
     del bpy.types.Scene.migoto_candidate_armature
     del bpy.types.Scene.migoto_physics_state

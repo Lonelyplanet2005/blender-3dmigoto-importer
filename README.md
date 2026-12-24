@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.27.4-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.27.5-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -50,7 +50,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 - **删除骨骼自动清理刚体**：在骨骼管理里删除骨骼时，自动删除对应 MMD 刚体、关联关节和同名顶点组
 - **PMX 骨架加载**：直接读 PMX，按整个 MOD 包围盒自动缩放与脚底对齐（Y-up / Z-up 自动判断）
 - **手动绑定**：在权重绘制模式点击顶点组显示权重 → 选骨骼 → 点「绑定当前顶点组到当前骨骼」→ 权重合并并改名成骨骼名（多对一自动相加）
-- **合并顶点组**：在顶点组列表勾选两个或更多组 → 点「合并所选顶点组」→ 输入新名称；各顶点权重相加到新组并删除原组（超过 1 的权重截断为 1）
+- **合并顶点组**：在「物理骨骼 / Physics Rigging」的顶点组列表里点击选中两个或更多组（同时会叠加显示权重）→ 点「合并所选顶点组」→ 输入新名称；各顶点权重相加到新组并删除原组（超过 1 的权重截断为 1）
 - **骨骼屏蔽**：骨骼管理列表每根骨骼有眼睛按钮，屏蔽后「自动匹配」会跳过它；点击「自动屏蔽辅助骨骼」按钮才会按规则屏蔽非 Deform、IK、中心控制骨等常见运动辅助骨（不会自动开启）
 - **选中同步**：在 3D 视图点选骨骼会自动滚动并高亮骨骼列表里的对应项
 - 从 MMD tools 已导入的模型提取骨架
@@ -185,6 +185,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.27.5 — 合并顶点组移到物理骨骼面板
+- 合并顶点组改用「物理骨骼 / Physics Rigging」里点击选中的顶点组（与点击叠加显示共用同一批选择）
+- 移除普通「顶点组」面板里单独的合并勾选框和合并按钮，界面更简洁
+- 合并后自动刷新物理顶点组列表并更新叠加预览
 
 ### v3.27.4 — 合并顶点组与固定刚体形状修复
 - 顶点组列表每行新增合并勾选框；勾选两个或更多顶点组后可合并为新组，权重相加（超过 1 的截断为 1），并删除原组
