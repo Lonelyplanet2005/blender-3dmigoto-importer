@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.28.1
+3Dmigoto/XXMI Model Importer for Blender v3.29.0
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 28, 1),
+    "version": (3, 29, 0),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -5271,6 +5271,21 @@ class MIGOTO_PG_physics_state(bpy.types.PropertyGroup):
     collision_group: bpy.props.IntProperty(
         name="碰撞组 / Collision Group", default=5, min=0, max=15,
         description="MMD 碰撞组 0-15；头发常用 5，裙摆常用 7")
+    collision_ignore_mask: bpy.props.BoolVectorProperty(
+        name="额外屏蔽碰撞组 / Extra Ignore Groups", size=16, subtype='LAYER',
+        default=(False,) * 16,
+        description="可多选要忽略（不碰撞）的碰撞组；本批所属组会自动屏蔽，避免同批互相碰撞")
+    mass: bpy.props.FloatProperty(
+        name="质量 / Mass", default=1.0, min=0.001, max=1000.0,
+        description="生成的动态刚体质量")
+    friction: bpy.props.FloatProperty(
+        name="摩擦 / Friction", default=0.0, min=0.0, max=1.0)
+    bounce: bpy.props.FloatProperty(
+        name="弹力 / Bounce", default=0.0, min=0.0, max=1.0)
+    linear_damping: bpy.props.FloatProperty(
+        name="线性阻尼 / Linear Damping", default=1.0, min=0.0, max=10.0)
+    angular_damping: bpy.props.FloatProperty(
+        name="角阻尼 / Angular Damping", default=1.0, min=0.0, max=10.0)
     last_report: bpy.props.StringProperty(name="上次结果", default='')
     preview_mesh: bpy.props.StringProperty(name="预览网格", default='')
     manual_start: bpy.props.FloatVectorProperty(
@@ -5294,6 +5309,12 @@ class MIGOTO_UL_physics_weights(bpy.types.UIList):
                               depress=item.selected)
             op.group_name = item.name
             row.label(text=f'{item.vertex_count} 顶点')
+            op = row.operator('migoto.bind_group_to_bone', text='', icon='LINKED')
+            op.group_name = item.name
+            op = row.operator('migoto.rename_vertex_group', text='', icon='GREASEPENCIL')
+            op.old_name = item.name
+            op = row.operator('migoto.delete_weight_group', text='', icon='X')
+            op.group_name = item.name
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
             layout.label(text=item.name)
@@ -6530,6 +6551,32 @@ def _merge_selected_group_names(context):
     return mesh_obj, names
 
 
+class MIGOTO_OT_delete_weight_group(bpy.types.Operator):
+    """按名称精确删除一个顶点组"""
+    bl_idname = "migoto.delete_weight_group"
+    bl_label = "Delete Weight Group"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    group_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        mesh_obj = _physics_active_mesh(context)
+        if mesh_obj is None:
+            self.report({'ERROR'}, '请先选中网格')
+            return {'CANCELLED'}
+        vg = mesh_obj.vertex_groups.get(self.group_name)
+        if vg is None:
+            self.report({'WARNING'}, f'顶点组不存在: {self.group_name}')
+            return {'CANCELLED'}
+        mesh_obj.vertex_groups.remove(vg)
+        try:
+            bpy.ops.migoto.physics_scan_groups()
+        except Exception:
+            pass
+        self.report({'INFO'}, f'已删除顶点组: {self.group_name}')
+        return {'FINISHED'}
+
+
 class MIGOTO_OT_merge_selected_groups(bpy.types.Operator):
     """把勾选的多个顶点组合并成一个组，权重相加"""
     bl_idname = "migoto.merge_selected_groups"
@@ -7739,7 +7786,7 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             'CAPSULE': rb_mod.SHAPE_CAPSULE,
         }
         collision_group = int(max(0, min(15, st.collision_group)))
-        no_collide_same_group = [False] * 16
+        no_collide_same_group = [bool(v) for v in st.collision_ignore_mask]
         no_collide_same_group[collision_group] = True
 
         bodies = {}
@@ -7773,7 +7820,6 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             q_world = arm_q @ q_arm
             eul = (rg_q_inv @ q_world).to_euler('YXZ')
             loc = rg_inv @ (arm_mw @ Vector(d['centroid']))
-            mass = float(np.clip(0.1 + float(np.prod(ext)) * 8.0, 0.05, 3.0))
             body = FnRigidBody.new_rigid_body_object(context, rigid_group)
             FnRigidBody.setup_rigid_body_object(
                 obj=body,
@@ -7787,11 +7833,11 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
                 name=name + '_Rigid',
                 name_e=name + '_Rigid',
                 bone=name,
-                friction=0.0,
-                mass=mass,
-                angular_damping=1.0,
-                linear_damping=1.0,
-                bounce=0.0,
+                friction=float(st.friction),
+                mass=float(st.mass),
+                angular_damping=float(st.angular_damping),
+                linear_damping=float(st.linear_damping),
+                bounce=float(st.bounce),
             )
             try:
                 body.hide_set(True)
@@ -7842,11 +7888,11 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
                 name=parent_name + '_PhysAnchor_Rigid',
                 name_e=parent_name + '_PhysAnchor_Rigid',
                 bone=parent_name,
-                friction=0.5,
-                mass=1.0,
-                angular_damping=0.5,
-                linear_damping=0.5,
-                bounce=0.0,
+                friction=float(st.friction),
+                mass=float(st.mass),
+                angular_damping=float(st.angular_damping),
+                linear_damping=float(st.linear_damping),
+                bounce=float(st.bounce),
             )
             try:
                 anchor.hide_set(True)
@@ -8243,7 +8289,7 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
 
         bodies = {}
         collision_group = int(max(0, min(15, st.collision_group)))
-        no_collide_same_group = [False] * 16
+        no_collide_same_group = [bool(v) for v in st.collision_ignore_mask]
         no_collide_same_group[collision_group] = True
         for i, d in enumerate(descs):
             shape = d['shape']
@@ -8268,7 +8314,6 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
             q_world = arm_q @ q_arm
             eul = (rg_q_inv @ q_world).to_euler('YXZ')
             loc = rg_inv @ (arm_mw @ Vector(d['centroid']))
-            mass = float(np.clip(0.1 + float(np.prod(ext)) * 8.0, 0.05, 3.0))
             body = FnRigidBody.new_rigid_body_object(context, rigid_group)
             FnRigidBody.setup_rigid_body_object(
                 obj=body,
@@ -8282,11 +8327,11 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
                 name=d['new_name'] + '_Rigid',
                 name_e=d['new_name'] + '_Rigid',
                 bone=d['new_name'],
-                friction=0.0,
-                mass=mass,
-                angular_damping=1.0,
-                linear_damping=1.0,
-                bounce=0.0,
+                friction=float(st.friction),
+                mass=float(st.mass),
+                angular_damping=float(st.angular_damping),
+                linear_damping=float(st.linear_damping),
+                bounce=float(st.bounce),
             )
             try:
                 body.hide_set(True)
@@ -8313,11 +8358,11 @@ class MIGOTO_OT_physics_generate(bpy.types.Operator):
             name=anchor_name + '_Rigid',
             name_e=anchor_name + '_Rigid',
             bone=anchor_name,
-            friction=0.5,
-            mass=1.0,
-            angular_damping=0.5,
-            linear_damping=0.5,
-            bounce=0.0,
+            friction=float(st.friction),
+            mass=float(st.mass),
+            angular_damping=float(st.angular_damping),
+            linear_damping=float(st.linear_damping),
+            bounce=float(st.bounce),
         )
         try:
             anchor_body.hide_set(True)
@@ -9751,7 +9796,6 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
         # Bone binding tools - always visible
         row = layout.row(align=True)
         row.scale_y = 1.3
-        row.operator('migoto.bind_selected_bone', text='🦴 一键绑定 / Quick Bind', icon='LINKED')
         row.operator('migoto.bind_bone_to_group', text='✏️ 手动绑定 / Manual Bind', icon='GREASEPENCIL')
         row = layout.row(align=True)
         row.scale_y = 1.2
@@ -9831,24 +9875,38 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             box.label(text='先在骨架里点选一根骨骼，再点顶点组右侧 🔗', icon='INFO')
             box.label(text='Pick a bone, then press 🔗 next to a vertex group', icon='BLANK1')
 
-        # List vertex groups
-        for vg in mesh_obj.vertex_groups:
+        # Unified vertex group list: scan, click-to-preview, merge, distance bind.
+        st = context.scene.migoto_physics_state
+        row = layout.row(align=True)
+        row.operator('migoto.physics_scan_groups',
+                     text='读取当前网格顶点组 / Scan', icon='FILE_REFRESH')
+        if st.items:
+            layout.template_list(
+                'MIGOTO_UL_physics_weights', 'migoto_physics_weight_list',
+                st, 'items', st, 'active_index',
+                rows=min(max(len(st.items), 4), 10),
+                maxrows=10,
+            )
+            n_sel = sum(1 for it in st.items if it.selected)
+            layout.label(text=f'已选 / Selected: {n_sel} / {len(st.items)}', icon='INFO')
+            layout.label(text='点击顶点组项即自动叠加显示；再次点击取消', icon='INFO')
             row = layout.row(align=True)
-            # Highlight active group
-            is_active = (mesh_obj.vertex_groups.active_index == vg.index)
-            icon = 'RADIOBUT_ON' if is_active else 'GROUP_VERTEX'
-            # Click to show weight
-            op = row.operator('migoto.show_vertex_weight', text=vg.name, icon=icon,
-                              depress=is_active)
-            op.group_name = vg.name
-            # Bind to the active bone (merge + rename)
-            op = row.operator('migoto.bind_group_to_bone', text='', icon='LINKED')
-            op.group_name = vg.name
-            # Rename button
-            op = row.operator('migoto.rename_vertex_group', text='', icon='GREASEPENCIL')
-            op.old_name = vg.name
-            # Delete button
-            op = row.operator('object.vertex_group_remove', text='', icon='X')
+            row.operator('migoto.physics_clear_preview',
+                         text='清除预览 / Clear', icon='X')
+            row = layout.row(align=True)
+            row.enabled = n_sel >= 2
+            row.operator('migoto.merge_selected_groups',
+                         text=f'合并所选顶点组 / Merge Selected ({n_sel})', icon='LINKED')
+            selected_bones = _physics_selected_bone_names(arm) if arm else []
+            row = layout.row(align=True)
+            row.scale_y = 1.2
+            row.enabled = n_sel > 0 and len(selected_bones) > 0
+            row.operator('migoto.physics_bind_weights_by_distance',
+                         text='按距离绑定权重 / Bind by Distance', icon='MOD_VERTEX_WEIGHT')
+            layout.label(text=f'已选骨骼 / Selected Bones: {len(selected_bones)}（在 3D 视图选中）',
+                         icon='BONE_DATA')
+        else:
+            layout.label(text='先点「读取当前网格顶点组 / Scan」', icon='INFO')
 
         # Bulk operations
         layout.separator()
@@ -9873,37 +9931,17 @@ class MIGOTO_PT_physics(bpy.types.Panel):
     def draw_physics(layout, context):
         st = context.scene.migoto_physics_state
         mesh_obj = _physics_active_mesh(context)
-        if mesh_obj is None:
-            layout.label(text='请先选中一个带权重的网格 / Select a mesh', icon='INFO')
-            return
-        layout.label(text=f'网格 / Mesh: {mesh_obj.name}', icon='MESH_DATA')
-        layout.label(text=f'顶点组 / Vertex Groups: {len(mesh_obj.vertex_groups)}', icon='GROUP_VERTEX')
         n_sel = sum(1 for it in st.items if it.selected)
-        arm = _armature_for_mesh(context, mesh_obj)
+        arm = (_armature_for_mesh(context, mesh_obj) if mesh_obj is not None
+               else _active_armature(context))
         selected_bones = _physics_selected_bone_names(arm) if arm else []
-        row = layout.row(align=True)
-        row.operator('migoto.physics_scan_groups', text='读取当前网格顶点组 / Scan', icon='FILE_REFRESH')
-
-        if st.items:
-            layout.template_list(
-                'MIGOTO_UL_physics_weights', 'migoto_physics_weight_list',
-                st, 'items', st, 'active_index',
-                rows=min(max(len(st.items), 4), 10),
-                maxrows=10,
-            )
-            layout.label(text=f'已选 / Selected: {n_sel} / {len(st.items)}', icon='INFO')
-            layout.label(text='点击顶点组项即自动叠加显示；再次点击取消', icon='INFO')
-            row = layout.row(align=True)
-            row.operator('migoto.physics_clear_preview',
-                         text='清除预览 / Clear', icon='X')
-            row = layout.row(align=True)
-            row.scale_y = 1.2
-            row.enabled = n_sel >= 2
-            row.operator('migoto.merge_selected_groups',
-                         text=f'合并所选顶点组 / Merge Selected ({n_sel})', icon='LINKED')
-            layout.label(text='点击选中两个或更多顶点组 → 合并，权重相加', icon='INFO')
+        if mesh_obj is not None:
+            layout.label(text=f'网格 / Mesh: {mesh_obj.name}', icon='MESH_DATA')
+            layout.label(text=f'顶点组 / Vertex Groups: {len(mesh_obj.vertex_groups)}；已选 {n_sel}',
+                         icon='GROUP_VERTEX')
+            layout.label(text='顶点组列表 / 叠加预览 / 合并 / 按距离绑定 → 见「顶点组」面板', icon='INFO')
         else:
-            layout.label(text='先点「读取当前网格顶点组 / Scan」', icon='INFO')
+            layout.label(text='未选中网格；仍可手动生成骨链并为选中骨骼生成刚体', icon='INFO')
 
         mbox = layout.box()
         mbox.label(text='① 手动生成骨链 / Manual Bone Chain', icon='ARMATURE_DATA')
@@ -9930,21 +9968,14 @@ class MIGOTO_PT_physics(bpy.types.Panel):
         mbox.label(text='首骨以活动骨骼为父级；骨间不 Connected，可单独移动', icon='INFO')
 
         wbox = layout.box()
-        wbox.label(text='② 权重绑定与刚体 / Bind Weights & Rigid', icon='LINKED')
+        wbox.label(text='② 为选中骨骼生成刚体 / Rigid Bodies', icon='LINKED')
         wbox.label(text=f'已选骨骼 / Selected Bones: {len(selected_bones)}', icon='BONE_DATA')
-        wbox.label(text=f'已选顶点组 / Selected Vertex Groups: {n_sel}', icon='GROUP_VERTEX')
-        wbox.label(text='刚体依赖骨骼几何，不依赖权重；先绑权重也可以', icon='INFO')
-        row = wbox.row()
-        row.scale_y = 1.2
-        row.enabled = len(selected_bones) > 0 and n_sel > 0
-        row.operator('migoto.physics_bind_weights_by_distance',
-                     text='按距离绑定权重 / Bind by Distance', icon='MOD_VERTEX_WEIGHT')
         row = wbox.row()
         row.scale_y = 1.2
         row.enabled = len(selected_bones) > 0
         row.operator('migoto.physics_generate_rigid_for_selected',
                      text='为选中骨骼生成刚体 / Generate Rigid', icon='PHYSICS')
-        wbox.label(text='选中骨骼可直接生成刚体；绑定权重需点选权重组', icon='INFO')
+        wbox.label(text='只按骨骼几何生成，不依赖权重；可在任意阶段执行', icon='INFO')
 
         box = layout.box()
         box.label(text='生成设置 / Generate Settings', icon='SETTINGS')
@@ -9952,6 +9983,13 @@ class MIGOTO_PT_physics(bpy.types.Panel):
         box.prop(st, 'shape', text='刚体形状 / Shape')
         box.prop(st, 'stiffness', text='柔软度 / Softness')
         box.prop(st, 'collision_group', text='碰撞组 / Collision Group')
+        box.prop(st, 'collision_ignore_mask', text='额外屏蔽碰撞组 / Extra Ignore Groups')
+        box.label(text='所属碰撞组始终自动屏蔽；上面可多选额外要忽略的组', icon='INFO')
+        box.prop(st, 'mass', text='质量 / Mass')
+        box.prop(st, 'friction', text='摩擦 / Friction')
+        box.prop(st, 'bounce', text='弹力 / Bounce')
+        box.prop(st, 'linear_damping', text='线性阻尼 / Linear Damping')
+        box.prop(st, 'angular_damping', text='角阻尼 / Angular Damping')
         row = box.row()
         row.scale_y = 1.4
         row.operator('migoto.physics_generate',
@@ -10012,6 +10050,7 @@ classes = (
     MIGOTO_OT_load_game_toggles,
     MIGOTO_OT_rename_vertex_group,
     MIGOTO_OT_merge_selected_groups,
+    MIGOTO_OT_delete_weight_group,
     MIGOTO_OT_show_vertex_weight,
     MIGOTO_OT_prepare_pose_selection,
     MIGOTO_OT_exit_weight_paint,
@@ -10021,7 +10060,6 @@ classes = (
     MIGOTO_OT_bind_nearest_group,
     MIGOTO_OT_bind_active_group,
     MIGOTO_OT_bind_bone_to_group,
-    MIGOTO_OT_bind_selected_bone,
     MIGOTO_OT_auto_bind_by_position,
     MIGOTO_OT_import_pmx_skeleton,
     MIGOTO_OT_select_bone,
