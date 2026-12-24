@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.27.0-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.27.1-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -47,6 +47,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 - 读取 Blend 缓冲：原神/星铁/绝区零 float32、鸣潮 R8×8、终末地 uint16，并做**权重归一化**
 - GIMI float32 权重保留有效的根骨骼 0 号，按整组连续槽位识别骨骼偏移，避免权重错位
 - **自动物理骨骼 / Physics Rigging**：多选顶点组权重并叠加预览，按权重范围自动生成 MMD 物理骨链、刚体和关节（头发默认柱体、裙摆默认立方体）
+- **骨骼管理分组清理**：非 MMD 的其他骨骼按命名批次自动分组并默认折叠，可整组或勾选多组一键删除，连同刚体、关节和同名顶点组一起清理
 - **PMX 骨架加载**：直接读 PMX，按整个 MOD 包围盒自动缩放与脚底对齐（Y-up / Z-up 自动判断）
 - **手动绑定**：在权重绘制模式点击顶点组显示权重 → 选骨骼 → 点「绑定当前顶点组到当前骨骼」→ 权重合并并改名成骨骼名（多对一自动相加）
 - **骨骼屏蔽**：骨骼管理列表每根骨骼有眼睛按钮，屏蔽后「自动匹配」会跳过它；点击「自动屏蔽辅助骨骼」按钮才会按规则屏蔽非 Deform、IK、中心控制骨等常见运动辅助骨（不会自动开启）
@@ -181,6 +182,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.27.1 — 骨骼管理按命名分组并一键删除骨骼与刚体
+- 「骨骼管理」里的“其他骨骼”按命名批次自动分组：如 `HairBack_01` / `HairBack_02` / `HairBack_Anchor` → `HairBack`，默认折叠
+- 可展开分组逐根操作（屏蔽 / 选择 / 删除），也可以勾选多个分组后一键删除
+- 分组删除会同时删除对应的 MMD 刚体、关节和关联网格上的同名顶点组；刷新后分组重建
 
 ### v3.27.0 — 自动生成 MMD 物理骨骼与刚体
 - 新增独立「物理骨骼 / Physics Rigging」侧栏面板：多选顶点组权重、叠加显示总权重预览、批次命名、形状/柔软度/碰撞组设置

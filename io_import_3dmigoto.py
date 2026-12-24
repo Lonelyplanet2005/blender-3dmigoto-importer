@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.27.0
+3Dmigoto/XXMI Model Importer for Blender v3.27.1
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 27, 0),
+    "version": (3, 27, 1),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -5188,6 +5188,15 @@ class MIGOTO_PG_bone_item(bpy.types.PropertyGroup):
     is_mmd: bpy.props.BoolProperty(name="Is MMD", default=False)
     skip: bpy.props.BoolProperty(name="屏蔽 / Skip", default=False,
                                  description="自动匹配跳过这根骨骼 / Auto Match ignores this bone")
+    group: bpy.props.StringProperty(name="分组 / Group", default='')
+
+
+class MIGOTO_PG_bone_group(bpy.types.PropertyGroup):
+    """骨骼列表中的命名分组（默认折叠）"""
+    name: bpy.props.StringProperty(name="分组 / Group")
+    expanded: bpy.props.BoolProperty(name="展开 / Expanded", default=False)
+    marked: bpy.props.BoolProperty(name="勾选删除 / Mark for Delete", default=False)
+    count: bpy.props.IntProperty(name="骨骼数", default=0)
 
 
 class MIGOTO_PG_group_candidate(bpy.types.PropertyGroup):
@@ -8340,6 +8349,107 @@ class MIGOTO_OT_delete_bone(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _rebuild_bone_groups(scene):
+    """Rebuild collapsed name groups for the 'other bones' list."""
+    groups = scene.migoto_bone_groups
+    old = {g.name: (g.expanded, g.marked) for g in groups}
+    groups.clear()
+    by_name = {}
+    for item in scene.migoto_other_bones:
+        gname = item.group or _bone_group_name(item.name)
+        item.group = gname
+        group = by_name.get(gname)
+        if group is None:
+            group = groups.add()
+            group.name = gname
+            expanded, marked = old.get(gname, (False, False))
+            group.expanded = expanded
+            group.marked = marked
+            group.count = 0
+            by_name[gname] = group
+        group.count += 1
+
+
+def _delete_bones_with_physics(context, arm, bone_names):
+    """Delete bones plus their MMD rigid bodies, joints and mesh vertex groups."""
+    to_delete = {n for n in bone_names if n in arm.data.bones}
+    result = {'bones': 0, 'rigid': 0, 'joints': 0, 'vertex_groups': 0}
+    if not to_delete:
+        return result
+
+    bodies = []
+    for obj in list(bpy.data.objects):
+        if getattr(obj, 'mmd_type', '') != 'RIGID_BODY':
+            continue
+        try:
+            bname = obj.mmd_rigid.bone
+        except Exception:
+            bname = ''
+        if bname in to_delete:
+            bodies.append(obj)
+    body_names = {obj.name for obj in bodies}
+
+    joints = []
+    for obj in list(bpy.data.objects):
+        if getattr(obj, 'mmd_type', '') != 'JOINT':
+            continue
+        try:
+            c = obj.rigid_body_constraint
+            if c is not None and (
+                    (c.object1 is not None and c.object1.name in body_names) or
+                    (c.object2 is not None and c.object2.name in body_names)):
+                joints.append(obj)
+        except Exception:
+            pass
+
+    try:
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+    except Exception:
+        pass
+    view_layer = context.view_layer
+    try:
+        view_layer.objects.active = arm
+        if arm.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        arm.hide_set(False)
+        arm.select_set(True)
+        bpy.ops.object.mode_set(mode='EDIT')
+        for name in list(to_delete):
+            eb = arm.data.edit_bones.get(name)
+            if eb is not None:
+                arm.data.edit_bones.remove(eb)
+                result['bones'] += 1
+        bpy.ops.object.mode_set(mode='OBJECT')
+    except Exception:
+        try:
+            bpy.ops.object.mode_set(mode='OBJECT')
+        except Exception:
+            pass
+
+    for obj in joints + bodies:
+        try:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        except Exception:
+            pass
+    result['joints'] = len(joints)
+    result['rigid'] = len(bodies)
+
+    for obj in list(bpy.data.objects):
+        if obj.type != 'MESH':
+            continue
+        linked = (obj.parent == arm or any(
+            m.type == 'ARMATURE' and m.object == arm for m in obj.modifiers))
+        if not linked:
+            continue
+        for name in list(to_delete):
+            vg = obj.vertex_groups.get(name)
+            if vg is not None:
+                obj.vertex_groups.remove(vg)
+                result['vertex_groups'] += 1
+    return result
+
+
 class MIGOTO_OT_refresh_bones(bpy.types.Operator):
     """刷新骨骼列表 / Refresh bone list"""
     bl_idname = "migoto.refresh_bones"
@@ -8391,6 +8501,8 @@ class MIGOTO_OT_refresh_bones(bpy.types.Operator):
                 item.skip = bone.name in skipped
                 other_count += 1
 
+        _rebuild_bone_groups(scene)
+
         # Keep the active indices valid after the lists were rebuilt.
         if scene.migoto_bone_index >= len(scene.migoto_bones):
             scene.migoto_bone_index = max(0, len(scene.migoto_bones) - 1)
@@ -8398,6 +8510,91 @@ class MIGOTO_OT_refresh_bones(bpy.types.Operator):
             scene.migoto_other_bone_index = max(0, len(scene.migoto_other_bones) - 1)
 
         self.report({'INFO'}, f'MMD: {mmd_count}, 其他: {other_count}')
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_toggle_bone_group(bpy.types.Operator):
+    """展开/折叠骨骼命名分组"""
+    bl_idname = "migoto.toggle_bone_group"
+    bl_label = "Toggle Bone Group"
+    bl_options = {'REGISTER'}
+
+    group_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        for group in context.scene.migoto_bone_groups:
+            if group.name == self.group_name:
+                group.expanded = not group.expanded
+                return {'FINISHED'}
+        return {'CANCELLED'}
+
+
+class MIGOTO_OT_delete_bone_group(bpy.types.Operator):
+    """一键删除整个命名分组的骨骼及其刚体"""
+    bl_idname = "migoto.delete_bone_group"
+    bl_label = "删除整组骨骼及刚体 / Delete Bone Group"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    group_name: bpy.props.StringProperty()
+    armature_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        arm = bpy.data.objects.get(self.armature_name) if self.armature_name else None
+        if not arm or arm.type != 'ARMATURE':
+            arm = _active_armature(context)
+        if not arm:
+            self.report({'ERROR'}, '找不到骨架')
+            return {'CANCELLED'}
+        names = [it.name for it in context.scene.migoto_other_bones
+                 if it.group == self.group_name]
+        if not names:
+            self.report({'WARNING'}, f'分组没有骨骼: {self.group_name}')
+            return {'CANCELLED'}
+        r = _delete_bones_with_physics(context, arm, names)
+        try:
+            context.view_layer.objects.active = arm
+            arm.select_set(True)
+            bpy.ops.migoto.refresh_bones()
+        except Exception:
+            pass
+        self.report({'INFO'}, f"删除分组 {self.group_name}: 骨骼 {r['bones']}, "
+                              f"刚体 {r['rigid']}, 关节 {r['joints']}, 顶点组 {r['vertex_groups']}")
+        return {'FINISHED'}
+
+
+class MIGOTO_OT_delete_marked_bone_groups(bpy.types.Operator):
+    """删除所有勾选分组的骨骼、刚体和关节"""
+    bl_idname = "migoto.delete_marked_bone_groups"
+    bl_label = "删除勾选分组（含刚体）/ Delete Marked Groups"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    armature_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        arm = bpy.data.objects.get(self.armature_name) if self.armature_name else None
+        if not arm or arm.type != 'ARMATURE':
+            arm = _active_armature(context)
+        if not arm:
+            self.report({'ERROR'}, '找不到骨架')
+            return {'CANCELLED'}
+        marked = {g.name for g in context.scene.migoto_bone_groups if g.marked}
+        if not marked:
+            self.report({'WARNING'}, '请先勾选要删除的骨骼分组')
+            return {'CANCELLED'}
+        names = [it.name for it in context.scene.migoto_other_bones
+                 if it.group in marked]
+        if not names:
+            self.report({'WARNING'}, '勾选的分组没有骨骼')
+            return {'CANCELLED'}
+        r = _delete_bones_with_physics(context, arm, names)
+        try:
+            context.view_layer.objects.active = arm
+            arm.select_set(True)
+            bpy.ops.migoto.refresh_bones()
+        except Exception:
+            pass
+        self.report({'INFO'}, f"删除 {len(marked)} 个分组: 骨骼 {r['bones']}, "
+                              f"刚体 {r['rigid']}, 关节 {r['joints']}, 顶点组 {r['vertex_groups']}")
         return {'FINISHED'}
 
 
@@ -8680,6 +8877,15 @@ def is_mmd_bone(name):
     return False
 
 
+def _bone_group_name(name):
+    """Group a bone batch by stripping numbered/side/anchor suffixes."""
+    n = re.sub(r'\.\d{3,}$', '', name or '')
+    n = re.sub(r'[._\- ]+(?:left|right|l|r)$', '', n, flags=re.IGNORECASE)
+    n = re.sub(r'[._\- ]*anchor$', '', n, flags=re.IGNORECASE)
+    n = re.sub(r'[._\- ]*\d+$', '', n)
+    return n.strip() or name
+
+
 HELPER_BONE_NAMES = {
     '全ての親', 'グルーブ', 'センター', 'mother', 'groove', 'center',
 }
@@ -8884,17 +9090,58 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
         else:
             box.label(text='无 / None', icon='INFO')
 
-        # Other bones section
+        # Other bones: grouped by name batch, collapsed by default
         box = layout.box()
-        box.label(text=f'其他骨骼 ({len(other_bones)} / 屏蔽 {other_skipped}) - 可删除', icon='ERROR')
+        box.label(text=f'其他骨骼 ({len(other_bones)} / 屏蔽 {other_skipped}) - 按命名分组', icon='ERROR')
         if len(other_bones) > 0:
-            box.template_list(
-                'MIGOTO_UL_bone_list', 'migoto_other_bones',
-                context.scene, 'migoto_other_bones',
-                context.scene, 'migoto_other_bone_index',
-                rows=min(len(other_bones), 10),
-                maxrows=10,
-            )
+            bone_groups = context.scene.migoto_bone_groups
+            if bone_groups:
+                row = box.row(align=True)
+                op = row.operator('migoto.delete_marked_bone_groups',
+                                  text='删除勾选分组（含刚体） / Delete Marked', icon='TRASH')
+                if arm:
+                    op.armature_name = arm.name
+                box.label(text='默认折叠；勾选后点上方删除会同时删除刚体、关节和同名顶点组', icon='INFO')
+                for group in bone_groups:
+                    grow = box.row(align=True)
+                    op = grow.operator('migoto.toggle_bone_group', text='',
+                                       icon='TRIA_DOWN' if group.expanded else 'TRIA_RIGHT')
+                    op.group_name = group.name
+                    grow.prop(group, 'marked', text='')
+                    grow.label(text=f'{group.name} ({group.count})')
+                    op = grow.operator('migoto.delete_bone_group', text='', icon='TRASH')
+                    op.group_name = group.name
+                    if arm:
+                        op.armature_name = arm.name
+
+                    if group.expanded:
+                        inner = box.box()
+                        for it in other_bones:
+                            if it.group != group.name:
+                                continue
+                            r = inner.row(align=True)
+                            op = r.operator('migoto.toggle_bone_skip', text='',
+                                            icon='HIDE_ON' if it.skip else 'HIDE_OFF')
+                            op.bone_name = it.name
+                            if arm:
+                                op.armature_name = arm.name
+                            op = r.operator('migoto.select_bone', text=it.name, icon='BONE_DATA')
+                            op.bone_name = it.name
+                            if arm:
+                                op.armature_name = arm.name
+                            op = r.operator('migoto.delete_bone', text='', icon='X')
+                            op.bone_name = it.name
+                            if arm:
+                                op.armature_name = arm.name
+            else:
+                # Upgraded session with an old bone list: refresh rebuilds groups.
+                box.template_list(
+                    'MIGOTO_UL_bone_list', 'migoto_other_bones',
+                    context.scene, 'migoto_other_bones',
+                    context.scene, 'migoto_other_bone_index',
+                    rows=min(len(other_bones), 10),
+                    maxrows=10,
+                )
         else:
             box.label(text='无 / None', icon='INFO')
 
@@ -9095,6 +9342,7 @@ classes = (
     MIGOTO_PG_mesh_group,
     MIGOTO_PG_mesh_groups,
     MIGOTO_PG_bone_item,
+    MIGOTO_PG_bone_group,
     MIGOTO_PG_group_candidate,
     MIGOTO_PG_keep_mesh_item,
     MIGOTO_PG_physics_weight_item,
@@ -9148,6 +9396,9 @@ classes = (
     MIGOTO_OT_import_pmx_skeleton,
     MIGOTO_OT_select_bone,
     MIGOTO_OT_refresh_bones,
+    MIGOTO_OT_toggle_bone_group,
+    MIGOTO_OT_delete_bone_group,
+    MIGOTO_OT_delete_marked_bone_groups,
     MIGOTO_OT_toggle_bone_skip,
     MIGOTO_OT_auto_mask_helper_bones,
     MIGOTO_OT_delete_bone,
@@ -9179,6 +9430,7 @@ def register():
     bpy.types.Scene.migoto_other_bones = bpy.props.CollectionProperty(type=MIGOTO_PG_bone_item)
     bpy.types.Scene.migoto_other_bone_index = bpy.props.IntProperty(
         default=0, update=_on_other_bone_index_update)
+    bpy.types.Scene.migoto_bone_groups = bpy.props.CollectionProperty(type=MIGOTO_PG_bone_group)
     bpy.types.Scene.migoto_group_candidates = bpy.props.CollectionProperty(type=MIGOTO_PG_group_candidate)
     bpy.types.Scene.migoto_candidate_bone = bpy.props.StringProperty(default='')
     bpy.types.Scene.migoto_candidate_armature = bpy.props.StringProperty(default='')
@@ -9208,6 +9460,7 @@ def unregister():
     del bpy.types.Scene.migoto_bone_index
     del bpy.types.Scene.migoto_other_bones
     del bpy.types.Scene.migoto_other_bone_index
+    del bpy.types.Scene.migoto_bone_groups
     del bpy.types.Scene.migoto_group_candidates
     del bpy.types.Scene.migoto_candidate_bone
     del bpy.types.Scene.migoto_candidate_armature
