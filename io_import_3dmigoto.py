@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.28.0
+3Dmigoto/XXMI Model Importer for Blender v3.28.1
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 28, 0),
+    "version": (3, 28, 1),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7638,7 +7638,7 @@ class MIGOTO_OT_physics_bind_weights_by_distance(bpy.types.Operator):
 
 
 class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
-    """为当前选中的骨骼按各自权重生成 MMD 刚体并按骨架父子关系生成关节"""
+    """为当前选中的骨骼按骨骼几何生成 MMD 刚体并按骨架父子关系生成关节"""
     bl_idname = "migoto.physics_generate_rigid_for_selected"
     bl_label = "为选中骨骼生成刚体 / Generate Rigid Bodies"
     bl_options = {'REGISTER', 'UNDO'}
@@ -7646,13 +7646,9 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
     def execute(self, context):
         import numpy as np
         from mathutils import Vector, Matrix, Quaternion, Euler
-        mesh_obj = _physics_active_mesh(context)
-        if mesh_obj is None:
-            self.report({'ERROR'}, '请先选中带权重的网格')
-            return {'CANCELLED'}
-        arm = _armature_for_mesh(context, mesh_obj)
+        arm = _active_armature(context)
         if arm is None:
-            self.report({'ERROR'}, '找不到网格绑定的骨架')
+            self.report({'ERROR'}, '请先选中一个骨架')
             return {'CANCELLED'}
         st = context.scene.migoto_physics_state
         sel_names = _physics_selected_bone_names(arm)
@@ -7670,11 +7666,38 @@ class MIGOTO_OT_physics_generate_rigid_for_selected(bpy.types.Operator):
             self.report({'ERROR'}, f'需要启用 MMD Tools：{exc}')
             return {'CANCELLED'}
 
-        W = _physics_weight_matrix(mesh_obj, sel_names)
-        points = _physics_points_for_mesh(mesh_obj, arm)
-        descs = [d for d in _physics_analyze_groups(points, W, sel_names) if d is not None]
+        descs = []
+        for name in sel_names:
+            bone = arm.data.bones.get(name)
+            if bone is None:
+                continue
+            head = np.asarray(bone.head_local[:], dtype=np.float64)
+            tail = np.asarray(bone.tail_local[:], dtype=np.float64)
+            vec = tail - head
+            length = float(np.linalg.norm(vec))
+            if length < 1e-5:
+                continue
+            axis = vec / length
+            ref = np.array([1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+            second = np.cross(ref, axis)
+            sn = float(np.linalg.norm(second))
+            if sn < 1e-8:
+                second = np.array([0.0, 1.0, 0.0])
+                sn = 1.0
+            second = second / sn
+            third = np.cross(axis, second)
+            axes = np.column_stack((axis, second, third))
+            if np.linalg.det(axes) < 0:
+                axes[:, 2] *= -1.0
+            cross = max(length * 0.3, 0.01)
+            descs.append({
+                'group': name,
+                'centroid': (head + tail) * 0.5,
+                'axes': axes,
+                'extents': np.array([length, cross, cross], dtype=np.float64),
+            })
         if not descs:
-            self.report({'WARNING'}, '选中的骨骼没有对应的有效权重顶点组')
+            self.report({'WARNING'}, '选中的骨骼长度为零，无法生成刚体')
             return {'CANCELLED'}
 
         all_body_by_bone = {}
@@ -9697,6 +9720,10 @@ class MIGOTO_PT_bone_manager(bpy.types.Panel):
         else:
             box.label(text='无 / None', icon='INFO')
 
+        layout.separator()
+        layout.label(text='物理骨骼 / Physics Rigging', icon='PHYSICS')
+        MIGOTO_PT_physics.draw_physics(layout, context)
+
 
 class MIGOTO_PT_vertex_groups(bpy.types.Panel):
     """顶点组权重面板"""
@@ -9840,7 +9867,10 @@ class MIGOTO_PT_physics(bpy.types.Panel):
     bl_order = 6
 
     def draw(self, context):
-        layout = self.layout
+        self.draw_physics(self.layout, context)
+
+    @staticmethod
+    def draw_physics(layout, context):
         st = context.scene.migoto_physics_state
         mesh_obj = _physics_active_mesh(context)
         if mesh_obj is None:
@@ -9900,9 +9930,10 @@ class MIGOTO_PT_physics(bpy.types.Panel):
         mbox.label(text='首骨以活动骨骼为父级；骨间不 Connected，可单独移动', icon='INFO')
 
         wbox = layout.box()
-        wbox.label(text='② 绑定权重并生成刚体 / Bind Weights & Rigid', icon='LINKED')
+        wbox.label(text='② 权重绑定与刚体 / Bind Weights & Rigid', icon='LINKED')
         wbox.label(text=f'已选骨骼 / Selected Bones: {len(selected_bones)}', icon='BONE_DATA')
         wbox.label(text=f'已选顶点组 / Selected Vertex Groups: {n_sel}', icon='GROUP_VERTEX')
+        wbox.label(text='刚体依赖骨骼几何，不依赖权重；先绑权重也可以', icon='INFO')
         row = wbox.row()
         row.scale_y = 1.2
         row.enabled = len(selected_bones) > 0 and n_sel > 0
@@ -9913,7 +9944,7 @@ class MIGOTO_PT_physics(bpy.types.Panel):
         row.enabled = len(selected_bones) > 0
         row.operator('migoto.physics_generate_rigid_for_selected',
                      text='为选中骨骼生成刚体 / Generate Rigid', icon='PHYSICS')
-        wbox.label(text='先在 3D 视图选中骨链（Shift 多选），并点击选中权重组', icon='INFO')
+        wbox.label(text='选中骨骼可直接生成刚体；绑定权重需点选权重组', icon='INFO')
 
         box = layout.box()
         box.label(text='生成设置 / Generate Settings', icon='SETTINGS')
@@ -10011,7 +10042,6 @@ classes = (
     MIGOTO_PT_bone_manager,
     MIGOTO_PT_game_toggles,
     MIGOTO_PT_vertex_groups,
-    MIGOTO_PT_physics,
     IMPORT_OT_3dmigoto,
 )
 
