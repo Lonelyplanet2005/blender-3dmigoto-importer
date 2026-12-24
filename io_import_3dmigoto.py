@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.29.2
+3Dmigoto/XXMI Model Importer for Blender v3.29.3
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 29, 2),
+    "version": (3, 29, 3),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -5272,7 +5272,7 @@ class MIGOTO_PG_physics_state(bpy.types.PropertyGroup):
         name="碰撞组 / Collision Group", default=5, min=0, max=15,
         description="MMD 碰撞组 0-15；头发常用 5，裙摆常用 7")
     collision_ignore_mask: bpy.props.BoolVectorProperty(
-        name="额外屏蔽碰撞组 / Extra Ignore Groups", size=16, subtype='LAYER',
+        name="碰撞屏蔽组 / Ignore Collision Groups", size=16, subtype='LAYER',
         default=(False,) * 16,
         description="可多选要忽略（不碰撞）的碰撞组；本批所属组会自动屏蔽，避免同批互相碰撞")
     mass: bpy.props.FloatProperty(
@@ -10078,9 +10078,13 @@ class MIGOTO_PT_physics(bpy.types.Panel):
         box.prop(st, 'batch_name', text='这批骨骼名称 / Name')
         box.prop(st, 'shape', text='刚体形状 / Shape')
         box.prop(st, 'stiffness', text='柔软度 / Softness')
-        box.prop(st, 'collision_group', text='碰撞组 / Collision Group')
-        box.prop(st, 'collision_ignore_mask', text='额外屏蔽碰撞组 / Extra Ignore Groups')
-        box.label(text='所属碰撞组始终自动屏蔽；上面可多选额外要忽略的组', icon='INFO')
+        box.prop(st, 'collision_group', text='所属碰撞组 / Own Group (0-15 单选)')
+        box.label(text='碰撞屏蔽组 / Ignore Collision Groups (多选 0-15)')
+        for start in (0, 8):
+            row = box.row(align=True)
+            for i in range(start, start + 8):
+                row.prop(st, 'collision_ignore_mask', index=i, text=str(i), toggle=True)
+        box.label(text='所属组自动屏蔽；再勾选不碰撞的组。MMD 刚体只能属于 1 个组', icon='INFO')
         box.prop(st, 'mass', text='质量 / Mass')
         box.prop(st, 'friction', text='摩擦 / Friction')
         box.prop(st, 'bounce', text='弹力 / Bounce')
