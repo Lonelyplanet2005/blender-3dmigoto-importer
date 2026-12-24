@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.27.3-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.27.4-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -50,6 +50,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 - **删除骨骼自动清理刚体**：在骨骼管理里删除骨骼时，自动删除对应 MMD 刚体、关联关节和同名顶点组
 - **PMX 骨架加载**：直接读 PMX，按整个 MOD 包围盒自动缩放与脚底对齐（Y-up / Z-up 自动判断）
 - **手动绑定**：在权重绘制模式点击顶点组显示权重 → 选骨骼 → 点「绑定当前顶点组到当前骨骼」→ 权重合并并改名成骨骼名（多对一自动相加）
+- **合并顶点组**：在顶点组列表勾选两个或更多组 → 点「合并所选顶点组」→ 输入新名称；各顶点权重相加到新组并删除原组（超过 1 的权重截断为 1）
 - **骨骼屏蔽**：骨骼管理列表每根骨骼有眼睛按钮，屏蔽后「自动匹配」会跳过它；点击「自动屏蔽辅助骨骼」按钮才会按规则屏蔽非 Deform、IK、中心控制骨等常见运动辅助骨（不会自动开启）
 - **选中同步**：在 3D 视图点选骨骼会自动滚动并高亮骨骼列表里的对应项
 - 从 MMD tools 已导入的模型提取骨架
@@ -147,6 +148,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 - 每个勾选的顶点组会变成一根新的物理骨：位置取该组顶点按权重加权的质心；骨骼长度和刚体大小取该组在权重范围内的空间尺寸（权重范围越小，骨和刚体越小）。
 - **首尾相连**：子骨的 head 精确接在父骨的 tail（根骨 head 接锚骨 tail），骨骼 `use_connect=True`，生成的是连续的骨链而不是散开的中心点。
 - **自动形状**：名称含 `hair / 发 / 髮 / 髪 / ribbon` 等 → 柱体（CAPSULE）；名称含 `skirt / 裙 / dress / coat / 披风 / 斗篷 / 布料` 等 → 立方体（BOX）；其他按权重范围的长宽比判断。也可以在面板中手动指定形状。
+- 手动指定固定形状时，锚点静态刚体的形状也会跟随链骨（不再固定为球形）。
 - **父子连接**：按勾选权重之间的重叠关系（同一顶点上同时有权重）建图，再结合空间距离补全，取最大生成树从根节点连成链；权重区段越相关，越可能成为相邻关节。
 - 额外生成一个 **`<名称>_Anchor` 锚骨 + 静态刚体**：锚骨挂到离根权重最近的已有 MMD 骨骼上，作为整条物理链的固定端点。
 - 每个链骨生成 MMD 刚体（默认「物理+骨骼 / Type 2」）和 GENERIC_SPRING 关节：限制 X/Z 旋转、无线性位移；柔软度越高，角度限位越小、弹簧越强。
@@ -183,6 +185,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.27.4 — 合并顶点组与固定刚体形状修复
+- 顶点组列表每行新增合并勾选框；勾选两个或更多顶点组后可合并为新组，权重相加（超过 1 的截断为 1），并删除原组
+- 合并前可命名，合并后可 Ctrl+Z 撤销；自动清理对应的合并勾选项
+- 修复显式指定固定刚体形状时锚点静态刚体仍固定为球形的问题；锚点现在沿用根链骨的形状/尺寸/朝向
 
 ### v3.27.3 — 物理生成改进：骨链首尾相连、屏蔽自碰撞、点击即叠加
 - 生成的骨链改成父骨 tail = 子骨 head、根骨 head = 锚骨 tail，并设置 `use_connect=True`，不再歪斜散开
