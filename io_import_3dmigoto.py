@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.30.0
+3Dmigoto/XXMI Model Importer for Blender v3.30.1
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 30, 0),
+    "version": (3, 30, 1),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -8105,7 +8105,7 @@ class MIGOTO_OT_physics_toggle_weight(bpy.types.Operator):
 
 
 class MIGOTO_OT_physics_preview_weights(bpy.types.Operator):
-    """把勾选的多个顶点组权重相加，生成预览并进入权重绘制查看"""
+    """单选时显示原顶点组；多选时把权重相加生成临时预览"""
     bl_idname = "migoto.physics_preview_weights"
     bl_label = "叠加显示权重 / Preview Selected Weights"
     bl_options = {'REGISTER', 'UNDO'}
@@ -8124,6 +8124,22 @@ class MIGOTO_OT_physics_preview_weights(bpy.types.Operator):
         if not names:
             self.report({'WARNING'}, '请先在列表中勾选要叠加的顶点组')
             return {'CANCELLED'}
+        if len(names) == 1:
+            # A single group is shown directly so weight painting edits the
+            # real group (no temporary aggregate group is needed).
+            old = mesh_obj.vertex_groups.get(_PHYSICS_PREVIEW_GROUP)
+            if old is not None:
+                mesh_obj.vertex_groups.remove(old)
+            vg = mesh_obj.vertex_groups.get(names[0])
+            if vg is None:
+                self.report({'WARNING'}, '所选顶点组不存在')
+                return {'CANCELLED'}
+            mesh_obj.vertex_groups.active_index = vg.index
+            st.preview_mesh = mesh_obj.name
+            st.last_report = f'显示原顶点组 {names[0]}（可直接编辑权重）'
+            _weight_paint_with_pose(context, mesh_obj)
+            self.report({'INFO'}, st.last_report)
+            return {'FINISHED'}
         W = _physics_weight_matrix(mesh_obj, names)
         sums = W.sum(axis=0)
         max_sum = float(sums.max()) if len(sums) else 0.0
@@ -8160,6 +8176,10 @@ class MIGOTO_OT_physics_clear_preview(bpy.types.Operator):
             if vg is not None:
                 mesh_obj.vertex_groups.remove(vg)
                 removed = True
+                if mesh_obj.vertex_groups:
+                    idx = min(max(mesh_obj.vertex_groups.active_index, 0),
+                              len(mesh_obj.vertex_groups) - 1)
+                    mesh_obj.vertex_groups.active_index = idx
         st.preview_mesh = ''
         if removed:
             self.report({'INFO'}, '已清除物理权重预览')
@@ -9994,7 +10014,7 @@ class MIGOTO_PT_vertex_groups(bpy.types.Panel):
             )
             n_sel = sum(1 for it in st.items if it.selected)
             layout.label(text=f'已选 / Selected: {n_sel} / {len(st.items)}', icon='INFO')
-            layout.label(text='点击顶点组项即自动叠加显示；再次点击取消', icon='INFO')
+            layout.label(text='单选=原组可直接编辑；多选=临时叠加预览；再点取消', icon='INFO')
             row = layout.row(align=True)
             row.operator('migoto.physics_clear_preview',
                          text='清除预览 / Clear', icon='X')

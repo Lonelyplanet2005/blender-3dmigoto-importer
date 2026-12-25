@@ -7,7 +7,7 @@ into Blender, with texture auto-classification, auto-assignment and MMD skeleton
 
 <p>
 <img alt="Blender" src="https://img.shields.io/badge/Blender-3.0%2B-orange">
-<img alt="Version" src="https://img.shields.io/badge/version-3.30.0-blue">
+<img alt="Version" src="https://img.shields.io/badge/version-3.30.1-blue">
 <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
@@ -140,7 +140,7 @@ File → Import → 3Dmigoto 模型 / 3Dmigoto Model (.ini)
 
 1. 先完成 MMD 骨架绑定，或至少保证网格由 **MMD Tools 导入的 Armature** 驱动（骨架需要有 MMD 根对象）。选中要处理、带权重的网格。
 2. 3D 视图侧栏 →「**顶点组 / Vertex Groups**」→ **读取当前网格顶点组 / Scan**。
-3. 在列表里点击要作为一个物理批次的顶点组（支持多选），例如头发或裙摆各段的权重组。点一个就叠加显示这一个的权重，点两个就叠加显示两个的总权重；再次点击取消该组。列表项会自动写入临时顶点组并进入权重绘制，可在 3D 视图查看，**不需要额外的预览按钮**；也可点 **清除预览 / Clear** 删除临时组。预览不会改动原权重。列表行的图标还可绑定到当前骨骼、重命名或删除该组。
+3. 在列表里点击要作为一个物理批次的顶点组（支持多选），例如头发或裙摆各段的权重组。**只选一个时直接把原顶点组设为活动组并进入权重绘制，可直接修改该组权重**，不会创建临时组。选两个及以上时才会创建 `__MIGOTO_PHYS_PREVIEW__` 临时叠加组（权重和归一化显示，只读预览）；取消回只剩一个时会自动删除临时组并切回剩余原组。再次点击已选组可取消；也可点 **清除预览 / Clear** 删除临时组。预览不会改动原权重。列表行的图标还可绑定到当前骨骼、重命名或删除该组。
 4. 3D 视图侧栏 →「**骨骼管理 / Bone Manager**」→ 展开「物理骨骼 / Physics Rigging」子面板：填 **这批骨骼名称 / Name**，选择形状、柔软度、碰撞组与屏蔽组、质量、摩擦、弹力、阻尼，点 **生成物理骨骼 + 刚体 / Generate**。
 
 ### 自动生成的内容
@@ -206,6 +206,11 @@ blender-3dmigoto-importer/
 - [ ] 更多 DDS 编码的兜底解码
 
 ## 更新日志 / Changelog
+
+### v3.30.1 — 单组权重预览改为直接显示原组
+- 只选中 1 个顶点组时不再创建临时叠加组，改为将原组设为活动组并进入权重绘制，可直接修改权重
+- 选中 2 个及以上时才使用临时汇总预览组；从多选减回 1 个会自动删除临时组并切回原组
+- 清除临时组后修正活动顶点组索引，避免权重编辑失败
 
 ### v3.30.0 — 界面折叠整理
 - 物理骨骼界面改为骨骼管理下的默认折叠子面板「物理骨骼 / Physics Rigging」；骨骼管理主面板不再直接展开一长串物理设置
