@@ -1,5 +1,5 @@
 """
-3Dmigoto/XXMI Model Importer for Blender v3.30.1
+3Dmigoto/XXMI Model Importer for Blender v3.30.2
 =================================================
 Import game mod models (.ini + .buf + .ib + .dds) into Blender.
 
@@ -11,7 +11,7 @@ Usage:
 bl_info = {
     "name": "3Dmigoto/XXMI Model Importer",
     "author": "Lonelyplanet_",
-    "version": (3, 30, 1),
+    "version": (3, 30, 2),
     "blender": (3, 0, 0),
     "location": "File > Import > 3Dmigoto Model (.ini)",
     "description": "Import 3Dmigoto/XXMI game mod models (Genshin/StarRail/ZZZ/WutheringWaves/Endfield)",
@@ -7144,6 +7144,29 @@ def _ensure_armature_link(mesh_obj, arm):
     return changed
 
 
+def _ensure_weight_paint_overlay(context):
+    """Make sure the 3D view actually renders the active weight group."""
+    try:
+        screen = context.screen
+        if screen is None:
+            return
+        for area in screen.areas:
+            if area.type != 'VIEW_3D':
+                continue
+            space = area.spaces.active
+            overlay = space.overlay if space is not None else None
+            if overlay is not None:
+                overlay.show_weight = True
+                try:
+                    overlay.weight_paint_mode_opacity = 1.0
+                except Exception:
+                    pass
+            area.tag_redraw()
+        context.view_layer.update()
+    except Exception:
+        pass
+
+
 def _weight_paint_with_pose(context, mesh_obj, arm=None):
     """Keep the mesh in Weight Paint and make its armature stay in Pose Mode.
 
@@ -7167,6 +7190,7 @@ def _weight_paint_with_pose(context, mesh_obj, arm=None):
             bpy.ops.object.mode_set(mode='OBJECT')
         bpy.ops.object.mode_set(mode='POSE')
         context.view_layer.objects.active = mesh_obj
+    _ensure_weight_paint_overlay(context)
     return arm
 
 
